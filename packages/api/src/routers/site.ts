@@ -1,173 +1,175 @@
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import { router, orgProcedure, ownerAdminProcedure } from '../trpc';
 import { writeAudit } from '../lib/audit-writer';
 import {
-  ListSitesSchema,
-  CreateSiteSchema,
-  UpdateSiteSchema,
-  DeleteSiteSchema,
+  ListProjectSitesSchema,
+  CreateProjectSiteSchema,
+  UpdateProjectSiteSchema,
+  DeleteProjectSiteSchema,
 } from '@controlai-web/shared-types';
 
 export const siteRouter = router({
   list: orgProcedure
-    .input(ListSitesSchema)
+    .input(ListProjectSitesSchema)
     .query(async ({ ctx, input }) => {
-      const siteGroup = await ctx.prisma.siteGroup.findUnique({
-        where: { id: input.siteGroupId },
-        include: { project: true },
+      const project = await ctx.prisma.project.findFirst({
+        where: { id: input.projectId, orgId: input.orgId },
       });
-      if (!siteGroup || siteGroup.project.orgId !== ctx.orgId!) {
+      if (!project) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
-      return ctx.prisma.site.findMany({
-        where: { siteGroupId: input.siteGroupId },
+      const sites = await ctx.prisma.site.findMany({
+        where: { projectId: input.projectId, project: { orgId: input.orgId } },
         orderBy: { createdAt: 'asc' },
-        select: {
-          id: true,
-          siteGroupId: true,
-          canvasNodeId: true,
-          name: true,
-          brokerKind: true,
-          ingestDirection: true,
-          throughputTier: true,
-          retentionPeriod: true,
-          controlaiTenantId: true,
-          controlaiSiteId: true,
-          tlsServername: true,
-          createdAt: true,
-          updatedAt: true,
-          mqttCert: true,
-        },
-      }).then((sites) =>
-        sites.map((site) => ({
-          ...site,
-          hasMqttCert: Boolean(site.mqttCert),
-          mqttCert: undefined,
-        })),
-      );
-    }),
-
-  bind: ownerAdminProcedure
-    .input(z.object({ siteId: z.string().cuid(), canvasNodeId: z.string().min(1) }))
-    .mutation(async ({ ctx, input }) => {
-      const site = await ctx.prisma.site.findUnique({
-        where: { id: input.siteId },
-        include: { siteGroup: { include: { project: true } } },
       });
-      if (!site || site.siteGroup.project.orgId !== ctx.orgId!) {
-        throw new TRPCError({ code: 'FORBIDDEN' });
-      }
 
-      return ctx.prisma.site.update({
-        where: { id: input.siteId },
-        data: { canvasNodeId: input.canvasNodeId },
-      });
-    }),
-
-  unbind: ownerAdminProcedure
-    .input(z.object({ siteId: z.string().cuid() }))
-    .mutation(async ({ ctx, input }) => {
-      const site = await ctx.prisma.site.findUnique({
-        where: { id: input.siteId },
-        include: { siteGroup: { include: { project: true } } },
-      });
-      if (!site || site.siteGroup.project.orgId !== ctx.orgId!) {
-        throw new TRPCError({ code: 'FORBIDDEN' });
-      }
-
-      return ctx.prisma.site.update({
-        where: { id: input.siteId },
-        data: { canvasNodeId: null },
-      });
+      return sites.map((site) => ({ ...site, siteGroupId: site.id }));
     }),
 
   create: ownerAdminProcedure
-    .input(CreateSiteSchema)
+    .input(CreateProjectSiteSchema)
     .mutation(async ({ ctx, input }) => {
-      const siteGroup = await ctx.prisma.siteGroup.findUnique({
-        where: { id: input.siteGroupId },
-        include: { project: true },
-      });
-      if (!siteGroup || siteGroup.project.orgId !== ctx.orgId!) {
-        throw new TRPCError({ code: 'FORBIDDEN' });
-      }
+      const site = await ctx.prisma.$transaction(async (tx) => {
+        const project = await tx.project.findFirst({
+          where: { id: input.projectId, orgId: input.orgId },
+        });
+        if (!project) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
 
-      const site = await ctx.prisma.site.create({
-        data: {
-          siteGroupId: input.siteGroupId,
-          name: input.name,
-          brokerKind: input.brokerKind ?? null,
-          ingestDirection: input.ingestDirection ?? null,
-          throughputTier: input.throughputTier ?? null,
-          retentionPeriod: input.retentionPeriod ?? null,
-          // controlaiTenantId and controlaiSiteId are null — populated by Apply
-        },
+        if (input.parentSiteId) {
+          const parentSite = await tx.site.findUnique({ where: { id: input.parentSiteId } });
+          if (!parentSite || parentSite.projectId !== input.projectId) {
+            throw new TRPCError({ code: 'BAD_REQUEST' });
+          }
+        }
+
+        const newSite = await tx.site.create({
+          data: { projectId: input.projectId, parentSiteId: input.parentSiteId ?? null, name: input.name },
+        });
+
+        if (!input.parentSiteId) {
+          const rootBroker = await tx.broker.findFirst({ where: { isSystemRoot: true } });
+          if (rootBroker) {
+            await tx.broker.create({
+              data: {
+                siteId: newSite.id,
+                parentBrokerId: rootBroker.id,
+                isDefault: true,
+                isSystemRoot: false,
+                name: '기본 브로커',
+                brokerKind: rootBroker.brokerKind,
+                ingestDirection: rootBroker.ingestDirection,
+                throughputTier: rootBroker.throughputTier,
+                retentionPeriod: rootBroker.retentionPeriod,
+              },
+            });
+          } else {
+            console.warn('[site.create] system root broker not found; skipping auto-broker creation', {
+              siteId: newSite.id,
+            });
+          }
+        }
+
+        return newSite;
       });
 
       void writeAudit(ctx.prisma, {
-        orgId: siteGroup.project.orgId,
+        orgId: ctx.orgId!,
         userId: ctx.userId,
-        action: 'site.create',
+        action: 'siteGroup.create',
         targetId: site.id,
-        targetType: 'Site',
+        targetType: 'SiteGroup',
         metadata: { name: input.name },
       });
 
-      return site;
+      return { ...site, siteGroupId: site.id };
     }),
 
   update: ownerAdminProcedure
-    .input(UpdateSiteSchema)
+    .input(UpdateProjectSiteSchema)
     .mutation(async ({ ctx, input }) => {
+      const { siteGroupId: id, name, parentSiteId } = input;
+
       const site = await ctx.prisma.site.findUnique({
-        where: { id: input.siteId },
-        include: { siteGroup: { include: { project: true } } },
+        where: { id },
+        include: { project: true },
       });
-      if (!site || site.siteGroup.project.orgId !== ctx.orgId!) {
+      if (!site || site.project.orgId !== ctx.orgId!) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
-      return ctx.prisma.site.update({
-        where: { id: input.siteId },
-        data: {
-          name: input.name,
-          brokerKind: input.brokerKind,
-          ingestDirection: input.ingestDirection,
-          throughputTier: input.throughputTier,
-          retentionPeriod: input.retentionPeriod,
-        },
-      });
+      if (parentSiteId !== undefined) {
+        if (parentSiteId === id) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: '순환 참조는 허용되지 않습니다' });
+        }
+
+        let currentParentId = parentSiteId;
+        let depth = currentParentId ? 1 : 0;
+
+        while (currentParentId) {
+          const parent = await ctx.prisma.site.findUnique({ where: { id: currentParentId } });
+          if (!parent || parent.projectId !== site.projectId) {
+            throw new TRPCError({ code: 'BAD_REQUEST' });
+          }
+          if (parent.id === id) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: '순환 참조는 허용되지 않습니다' });
+          }
+          depth += 1;
+          currentParentId = parent.parentSiteId;
+        }
+
+        if (depth >= 3) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: '계층 깊이 제한을 초과했습니다' });
+        }
+      }
+
+      try {
+        const updated = await ctx.prisma.site.update({
+          where: { id },
+          data: { name, ...(parentSiteId !== undefined ? { parentSiteId } : {}) },
+        });
+
+        return { ...updated, siteGroupId: updated.id };
+      } catch (error) {
+        if (error instanceof Error) {
+          const message = error.message;
+          if (message.includes('순환 참조는 허용되지 않습니다') || message.includes('계층 깊이 제한을 초과했습니다')) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message });
+          }
+        }
+
+        const prismaError = error as { code?: string; message?: string };
+        if (prismaError.code === 'P2010' && prismaError.message) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: prismaError.message });
+        }
+
+        throw error;
+      }
     }),
 
   delete: ownerAdminProcedure
-    .input(DeleteSiteSchema)
+    .input(DeleteProjectSiteSchema)
     .mutation(async ({ ctx, input }) => {
+      const { siteGroupId: id } = input;
+
       const site = await ctx.prisma.site.findUnique({
-        where: { id: input.siteId },
-        include: { siteGroup: { include: { project: true } } },
+        where: { id },
+        include: { project: true },
       });
-      if (!site || site.siteGroup.project.orgId !== ctx.orgId!) {
+      if (!site || site.project.orgId !== ctx.orgId!) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
-      if (site.controlaiTenantId) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message:
-            'Site is provisioned — delete via Apply or manually decommission the daemon tenant first',
-        });
-      }
-
-      await ctx.prisma.site.delete({ where: { id: input.siteId } });
+      await ctx.prisma.site.delete({ where: { id } });
 
       void writeAudit(ctx.prisma, {
-        orgId: site.siteGroup.project.orgId,
+        orgId: site.project.orgId,
         userId: ctx.userId,
-        action: 'site.delete',
+        action: 'siteGroup.delete',
         targetId: site.id,
-        targetType: 'Site',
+        targetType: 'SiteGroup',
       });
 
       return { success: true };

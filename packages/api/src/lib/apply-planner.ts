@@ -82,7 +82,7 @@ export function synthesizePlan(
     controlaiSiteId: string | null;
     deviceSiteId?: string | null;
   }> = [],
-  devicesByCanvasNodeId?: Map<string, { siteId: string | null }>,
+  devicesByCanvasNodeId?: Map<string, { brokerId?: string | null; siteId?: string | null }>,
 ): Plan {
   const ops: Op[] = [];
 
@@ -124,7 +124,10 @@ export function synthesizePlan(
 
     const matchingExistingSite = existingSites.find((s) => s.canvasNodeId === broker.id);
     const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(broker.id)?.siteId ?? matchingExistingSite?.deviceSiteId ?? null;
+      devicesByCanvasNodeId?.get(broker.id)?.brokerId ??
+      devicesByCanvasNodeId?.get(broker.id)?.siteId ??
+      matchingExistingSite?.deviceSiteId ??
+      null;
     const matchingSite =
       matchingExistingSite?.controlaiTenantId && preferredDeviceSiteId
         ? daemonState.sites.find(
@@ -255,7 +258,10 @@ export function synthesizePlan(
     const kind = brokerData.kind ?? 'mosquitto';
     const boundExistingSite = existingSites.find((s) => s.canvasNodeId === broker.id);
     const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(broker.id)?.siteId ?? boundExistingSite?.deviceSiteId ?? null;
+      devicesByCanvasNodeId?.get(broker.id)?.brokerId ??
+      devicesByCanvasNodeId?.get(broker.id)?.siteId ??
+      boundExistingSite?.deviceSiteId ??
+      null;
     const existingSite =
       boundExistingSite?.controlaiTenantId && preferredDeviceSiteId
         ? daemonState.sites.find(
@@ -286,6 +292,7 @@ export function synthesizePlan(
         (s) => s.canvasNodeId === connectedBroker.id,
       );
       const preferredDeviceSiteId =
+        devicesByCanvasNodeId?.get(connectedBroker.id)?.brokerId ??
         devicesByCanvasNodeId?.get(connectedBroker.id)?.siteId ??
         boundExistingSite?.deviceSiteId ??
         null;
@@ -330,7 +337,10 @@ export function synthesizePlan(
     if (!connectedBroker) continue;
     const boundExistingSite = existingSites.find((s) => s.canvasNodeId === connectedBroker.id);
     const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(connectedBroker.id)?.siteId ?? boundExistingSite?.deviceSiteId ?? null;
+      devicesByCanvasNodeId?.get(connectedBroker.id)?.brokerId ??
+      devicesByCanvasNodeId?.get(connectedBroker.id)?.siteId ??
+      boundExistingSite?.deviceSiteId ??
+      null;
     const existingSite =
       boundExistingSite?.controlaiTenantId && preferredDeviceSiteId
         ? daemonState.sites.find(

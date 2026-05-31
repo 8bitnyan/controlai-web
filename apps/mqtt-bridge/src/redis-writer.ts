@@ -22,18 +22,18 @@ function getRedis(): Redis | null {
 
 /**
  * Write an MQTT message to an Upstash Redis Stream.
- * Key format: `<siteId>:<topic>`
+ * Key format: `<poolId>:<topic>`
  * Uses XADD with MAXLEN ~ 1000 to cap the stream.
  */
 export async function writeMessage(
-  siteId: string,
+  poolId: string,
   topic: string,
   payload: unknown,
 ): Promise<void> {
   const r = getRedis();
   if (!r) return;
 
-  const key = `${siteId}:${topic}`;
+  const key = `${poolId}:${topic}`;
   const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
 
   try {
@@ -57,7 +57,7 @@ export async function writeMessage(
  * Read messages from a Redis Stream for Last-Event-ID replay.
  */
 export async function readMessagesAfter(
-  siteId: string,
+  poolId: string,
   topic: string,
   lastId: string,
   count = 100,
@@ -65,7 +65,7 @@ export async function readMessagesAfter(
   const r = getRedis();
   if (!r) return [];
 
-  const key = `${siteId}:${topic}`;
+  const key = `${poolId}:${topic}`;
 
   try {
     const entries = await r.xrange(key, lastId, '+', 'COUNT', count);

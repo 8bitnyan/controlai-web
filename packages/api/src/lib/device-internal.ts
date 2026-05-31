@@ -6,7 +6,7 @@ import { writeAudit } from './audit-writer';
 type CreateDeviceInternalArgs = {
   orgId: string;
   userId?: string | null;
-  siteGroupId: string;
+  siteId: string;
   canvasNodeId: string;
   deviceTypeId: string;
   parentDeviceKey?: string | null;
@@ -28,15 +28,15 @@ export async function createDeviceInternal(
 
   if (args.parentDeviceKey) {
     const parent = await db.device.findUnique({ where: { deviceKey: args.parentDeviceKey } });
-    if (!parent || parent.siteGroupId !== args.siteGroupId) {
+    if (!parent || parent.siteId !== args.siteId) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'parentDeviceKey must be in same siteGroup' });
     }
   }
 
   const existing = await db.device.findUnique({
     where: {
-      siteGroupId_canvasNodeId: {
-        siteGroupId: args.siteGroupId,
+      siteId_canvasNodeId: {
+        siteId: args.siteId,
         canvasNodeId: args.canvasNodeId,
       },
     },
@@ -47,7 +47,7 @@ export async function createDeviceInternal(
 
   const row = await db.device.create({
     data: {
-      siteGroupId: args.siteGroupId,
+      siteId: args.siteId,
       canvasNodeId: args.canvasNodeId,
       deviceTypeId: args.deviceTypeId,
       parentDeviceKey: args.parentDeviceKey ?? null,

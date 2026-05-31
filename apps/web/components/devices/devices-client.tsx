@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConnectSerialDialog } from './connect-serial-dialog';
 import { LiveBrokerLog } from './live-broker-log';
+import { DeviceTree } from './device-tree';
 
 const REG_STATES = ['all', 'UNREGISTERED', 'REGISTERING', 'REGISTERED', 'ORPHANED'] as const;
 
@@ -117,7 +118,7 @@ export function DevicesClient({ orgId, projectId, siteGroupId }: { orgId: string
                     <td className="px-3 py-2 text-xs text-muted-foreground">{relativeTime(device.lastSeenAt)}</td>
                     <td className="px-3 py-2">
                       <div className="flex items-center justify-end gap-2">
-                        <Button asChild size="sm" variant="outline"><Link href={`/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}?selectedNodeId=${encodeURIComponent(device.canvasNodeId)}`}>Open in canvas</Link></Button>
+                        <Button asChild size="sm" variant="outline"><Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}?selectedNodeId=${encodeURIComponent(device.canvasNodeId)}`}>Open in canvas</Link></Button>
                         <Button
                           size="sm"
                           variant={device.simulationDesired ? 'default' : 'secondary'}
@@ -136,6 +137,7 @@ export function DevicesClient({ orgId, projectId, siteGroupId }: { orgId: string
           </table>
         </div>
       )}
+      <DeviceTree orgId={orgId} siteGroupId={siteGroupId} />
       <LiveBrokerLog orgId={orgId} siteGroupId={siteGroupId} />
     </div>
     {serialGatewayId ? <ConnectSerialDialog open={!!serialGatewayId} onOpenChange={(o) => { if (!o) setSerialGatewayId(null); }} orgId={orgId} gatewayId={serialGatewayId} isSimulator={gatewayList.data?.find((g) => g.id === serialGatewayId)?.kind === 'simulator'} /> : null}

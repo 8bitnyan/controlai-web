@@ -129,7 +129,7 @@ app.get('/gateways/:id/outbox', async (c) => {
   });
 });
 
-app.get('/sitegroups/:id/inbound', async (c) => {
+const siteGroupInboundHandler = async (c: any) => {
   const id = c.req.param('id');
   const token = c.req.query('token');
   if (!token) return c.text('Unauthorized', 401);
@@ -151,7 +151,10 @@ app.get('/sitegroups/:id/inbound', async (c) => {
     simulatorEvents.off(`siteGroupInbound:${id}`, onInbound);
     clearInterval(keepAlive);
   });
-});
+};
+
+app.get('/sitegroups/:id/inbound', siteGroupInboundHandler);
+app.get('/sites/:id/inbound', siteGroupInboundHandler);
 
 // ─── Health ────────────────────────────────────────────────────────────────────
 

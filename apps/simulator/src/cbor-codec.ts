@@ -1,6 +1,8 @@
 import { encode } from 'cbor-x';
 import type { GatewayDTO, SensorConfig } from './types.js';
 
+// siteGroup token preserved for wire-compat — see openspec/changes/restructure-site-hierarchy/design.md Decision 6
+
 // Firmware version constant (u32)
 const FIRMWARE_VERSION = 1;
 

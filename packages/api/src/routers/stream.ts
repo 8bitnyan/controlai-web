@@ -34,7 +34,7 @@ export const streamRouter = router({
       const site = await ctx.prisma.site.findFirst({
         where: {
           id: input.siteId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          project: { orgId: ctx.orgId! },
         },
       });
       if (!site) {
@@ -64,12 +64,25 @@ export const streamRouter = router({
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
       if (!STREAM_JWT_SECRET_RAW) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'STREAM_JWT_SECRET is not configured' });
-      const sg = await ctx.prisma.siteGroup.findFirst({ where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } }, select: { id: true } });
+      const sg = await ctx.prisma.site.findFirst({ where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } }, select: { id: true } });
       if (!sg) throw new TRPCError({ code: 'NOT_FOUND' });
       const secret = new TextEncoder().encode(STREAM_JWT_SECRET_RAW);
       const now = Math.floor(Date.now() / 1000);
       const exp = now + 300;
       const token = await new SignJWT({ kind: 'siteGroupInbound', siteGroupId: input.siteGroupId, userId: ctx.userId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(exp).sign(secret);
       return { token, expiresAt: new Date(exp * 1000).toISOString(), streamUrl: `${SIMULATOR_PUBLIC_URL}/sitegroups/${input.siteGroupId}/inbound` };
+    }),
+  // Alias introduced by restructure-site-hierarchy; JWT claim name `siteGroupId` is intentionally preserved as a wire contract.
+  siteToken: orgProcedure
+    .input(z.object({ orgId: z.string().cuid(), siteId: z.string().cuid() }))
+    .mutation(async ({ ctx, input }) => {
+      if (!STREAM_JWT_SECRET_RAW) throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'STREAM_JWT_SECRET is not configured' });
+      const sg = await ctx.prisma.site.findFirst({ where: { id: input.siteId, project: { orgId: ctx.orgId! } }, select: { id: true } });
+      if (!sg) throw new TRPCError({ code: 'NOT_FOUND' });
+      const secret = new TextEncoder().encode(STREAM_JWT_SECRET_RAW);
+      const now = Math.floor(Date.now() / 1000);
+      const exp = now + 300;
+      const token = await new SignJWT({ kind: 'siteGroupInbound', siteGroupId: sg.id, userId: ctx.userId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(exp).sign(secret);
+      return { token, expiresAt: new Date(exp * 1000).toISOString(), streamUrl: `${SIMULATOR_PUBLIC_URL}/sitegroups/${sg.id}/inbound` };
     }),
 });

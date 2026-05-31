@@ -13,13 +13,13 @@ export const nodeConfigRouter = router({
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
       // Verify the siteGroup belongs to the org
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       const active = await ctx.prisma.nodeConfig.findFirst({
-        where: { siteGroupId: input.siteGroupId, isActive: true },
+        where: { siteId: input.siteGroupId, isActive: true },
         orderBy: { version: 'desc' },
       });
       if (active) {
@@ -45,7 +45,7 @@ export const nodeConfigRouter = router({
       }
 
       const latest = await ctx.prisma.nodeConfig.findFirst({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
         orderBy: { version: 'desc' },
       });
       return latest ?? null;
@@ -66,7 +66,7 @@ export const nodeConfigRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
@@ -89,7 +89,7 @@ export const nodeConfigRouter = router({
 
       // Find the latest version
       const latest = await ctx.prisma.nodeConfig.findFirst({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
         orderBy: { version: 'desc' },
       });
 
@@ -103,7 +103,7 @@ export const nodeConfigRouter = router({
       const persisted = await (!latest || latest.isActive
         ? ctx.prisma.nodeConfig.create({
             data: {
-              siteGroupId: input.siteGroupId,
+              siteId: input.siteGroupId,
               version: latest ? latest.version + 1 : 1,
               // eslint-disable-next-line @typescript-eslint/no-explicit-any
               nodes: input.nodes as any,
@@ -139,8 +139,8 @@ export const nodeConfigRouter = router({
         if (parentCanvasNodeId) {
           const parent = await ctx.prisma.device.findUnique({
             where: {
-              siteGroupId_canvasNodeId: {
-                siteGroupId: input.siteGroupId,
+              siteId_canvasNodeId: {
+                siteId: input.siteGroupId,
                 canvasNodeId: parentCanvasNodeId,
               },
             },
@@ -151,7 +151,7 @@ export const nodeConfigRouter = router({
 
         await createDeviceInternal(
           {
-            siteGroupId: input.siteGroupId,
+            siteId: input.siteGroupId,
             canvasNodeId: node.id,
             deviceTypeId: node.data?.deviceTypeId ?? 'core-generic-sensor',
             parentDeviceKey,
@@ -167,8 +167,8 @@ export const nodeConfigRouter = router({
       for (const node of removed) {
         const device = await ctx.prisma.device.findUnique({
           where: {
-            siteGroupId_canvasNodeId: {
-              siteGroupId: input.siteGroupId,
+            siteId_canvasNodeId: {
+              siteId: input.siteGroupId,
               canvasNodeId: node.id,
             },
           },
@@ -192,13 +192,13 @@ export const nodeConfigRouter = router({
   listVersions: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       return ctx.prisma.nodeConfig.findMany({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
         select: {
           id: true,
           version: true,
@@ -227,15 +227,15 @@ export const nodeConfigRouter = router({
     .mutation(async ({ ctx, input }) => {
       const nc = await ctx.prisma.nodeConfig.findUnique({
         where: { id: input.nodeConfigId },
-        include: { siteGroup: { include: { project: true } } },
+        include: { site: { include: { project: true } } },
       });
-      if (!nc || nc.siteGroup.project.orgId !== ctx.orgId!) {
+      if (!nc || nc.site.project.orgId !== ctx.orgId!) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
       // Clear all other active flags for this siteGroup
       await ctx.prisma.nodeConfig.updateMany({
-        where: { siteGroupId: nc.siteGroupId, isActive: true },
+        where: { siteId: nc.siteId, isActive: true },
         data: { isActive: false },
       });
 

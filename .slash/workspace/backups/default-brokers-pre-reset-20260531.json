@@ -1,0 +1,52 @@
+{
+  "defaults": [
+    {
+      "id": "cmpsht1xy0009glh1z0ql7ar5",
+      "siteId": "cmpsht1tf0007glh1gy6wpysi",
+      "parentBrokerId": "cmpqjaszd00018cy9a8cz7fbo",
+      "canvasNodeId": null,
+      "name": "기본 브로커",
+      "brokerKind": null,
+      "ingestDirection": null,
+      "throughputTier": null,
+      "retentionPeriod": null,
+      "controlaiTenantId": null,
+      "controlaiSiteId": null,
+      "mqttCert": null,
+      "mqttKey": null,
+      "tlsServername": null,
+      "driverId": "mqtt-driver",
+      "driverConfig": null,
+      "ingestModeJson": null,
+      "isDefault": true,
+      "isSystemRoot": false,
+      "createdAt": "2026-05-30T15:15:30.454Z",
+      "updatedAt": "2026-05-30T15:15:30.454Z"
+    }
+  ],
+  "systemRoots": [
+    {
+      "id": "cmpqjaszd00018cy9a8cz7fbo",
+      "siteId": "cmpqglevp000ttcp4kw61evzb",
+      "parentBrokerId": null,
+      "canvasNodeId": "327c413d-6598-4a46-8743-96c73d599f8d",
+      "name": "factory a",
+      "brokerKind": null,
+      "ingestDirection": null,
+      "throughputTier": null,
+      "retentionPeriod": null,
+      "controlaiTenantId": "tnt_factory-qa-unclaimed",
+      "controlaiSiteId": "ste_s327c413d-6598-4a46-8743-96c73d599f8d",
+      "mqttCert": "I4/qBhyIFLRY9umt:ZYT1kADi84K+RB0VqhEDxGfquVONCduPEWxpL8Pf4owBH4c0uFFHlvjMsn9sW3BHrsTr0XgsZBWYQ1lNQxRWnjdM8x4tUz0QSJ8ark+ItJgT9fPFblqOjlXTBpjmTtQ0g43wsOpLaOUtb8cTFtUxljZmllODMkLP92hEGeuYsitoOhIP5f9Ahx3HFmnHCnSIA7YbaBqru97uYnt9rddWkI8qWOmcUG+f7C8yA9RE0081I2onEggmKZCIvhHQUuk6t+KSpza0Eud/5HIMgJGt4ntQa4WUHGNWMdPFzB8RZsuNogp87kRLDdi5gcPBSe+r0DYJJBvZS17d8Wob3kRdEGwoHkYhm0IIrUJQu64CqdalaZS8fGOFLE+hwVxZHDi4f/bdOMIpFU+yTrJnTmZ5YNYjWunua0lAXUhopiyl4nTLKOgVgZca0eAqgfA+nIAg+Kp2pupjPCv52JlvEzFSjEWCCDFcmeeiITw0d4GOPdbF+n9rTHFCEtLBeak0LKKC7esnq2BJcHaxvnEQWV+X7hGSkCZjoXKmj7Rm9RODIxaBrJ83mp/GvQOgAcrEsQERxjA847/BMkDFg9nK0wbiwEgVIn0GrDmZ2E6H3CFjmgLvO/OWV1tzLUQCJ8fF+FvtoUQLZkwpWF8GE7mB8rgCsLu4EYUwPgKZnlaBhZzuDaj0By5RdnzsPuEfj/zN0KMlXNjV3oruBYKG8ohll6a8FCxAEpW/JOsbicUYQS7XSpPj6cvRK/q6UfM8Mn5IxC04MQpgvMMMb78ed1WiHRDmxLttYPvy14A7UZ4ZBrmZ8PAmBuKrMIDZd42v5WOrIBLiHjBrMri5pd949gdK2h/W7hkDMyT15vb9YlNFKL9vmgu3jsKMIJDbUhgyXL1ISdXclDRZknscJJS7MLrBofg+5jNPBVREDou/qyg+8rDmahfgkcml7ZjPonXQvqGKV+zsmF4oBhaLXDEmjsYrHaoaNpVAstPOMGPIWqzoIjw2mM1FlyefEwLqmWFlaAA3I2t9OHT/W9gowp0WnJ0nSd1foFIRumQfSBQ49PAwvByKDVsAYoQqY9UXeixpVbWQEgDJjPhD6tkCgBl+Y1o5rzRhrTrpU6/k/BuDA6yNQ0xAxKK02MIWMea9jrLzD2WtZQLuLVD+/RtwKglO/umST+0JBHOifQuQVZQKHkLxUNO87uGGS8lxo7J41+Z5ZsW7xVIJDNe8s3DXUS3Yw6sQUtGfyDEuoLHuKCYB+YxUfvHbsU9dQ1wM8wQrCaodrsuSp6H4rPhdKoMM+OSy1deG6Zxev0EcLHHOm2vs+ObqynaJa9y1NRs4AH/n32fyDVLKOM6AmMcs5Ck3nMcpbf1UjC2tcKZ7lMddIr+0sViVF7ad3AD96HBu3ZX2VEBrX94szIBpvdYoDGc3ZXuJqaGT2oLwTngzDmt72zuXDj+AtZBjIsqddGR/hGCs5ydqhaeGtf/z5w7Mza3OOrTtmhBLGGzpcT5INWymM3EzSrmk4vRA9mHCBvXSJwIQWF6wEBvOXhbxlrSn1ThiVMgxP9ROpDJw4OLnNKYpGKZ/vPoUr29LKQSHIyawcnxyhg==:+C7ajL2mC6/S4+Z4htiRYw==",
+      "mqttKey": "3gCjsR8bCuAJECuA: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:pDul46TFfP6pYzydBUh3Rg==",
+      "tlsServername": "ste_s327c413d-6598-4a46-8743-96c73d599f8d.tnt_factory-qa-unclaimed.factory-qa-unclaimed.43-203-6-179.sslip.io",
+      "driverId": "mqtt-driver",
+      "driverConfig": {},
+      "ingestModeJson": null,
+      "isDefault": false,
+      "isSystemRoot": true,
+      "createdAt": "2026-05-29T06:21:45.913Z",
+      "updatedAt": "2026-05-29T09:08:16.521Z"
+    }
+  ]
+}

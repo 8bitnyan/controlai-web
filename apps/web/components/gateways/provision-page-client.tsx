@@ -28,7 +28,7 @@ export function ProvisionPageClient({ gatewayId, orgId, projectId, siteGroupId }
   if (supported === null || gw.isLoading) return <div className="p-6">로딩 중...</div>;
   if (!gw.data) return <div className="p-6">게이트웨이를 찾을 수 없습니다.</div>;
 
-  const backHref = `/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/gateways/${gatewayId}`;
+  const backHref = `/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/gateways/${gatewayId}`;
 
   return (
     <div className="max-w-3xl space-y-6 p-6">

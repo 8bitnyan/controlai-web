@@ -14,6 +14,7 @@ import type { DiscoveredChild, MatchPlan, RegistrationDecisions } from '@control
 import { proposeRegistrationMatch } from '../lib/registration-matcher';
 import { revokeCert } from '../lib/daemon-cert-revoke';
 import { appendNodeToNodeConfig } from '../lib/nodeconfig-internal';
+import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 
 const REGISTRATION_ACTIONS = ['gateway.register-start', 'gateway.register-proposed', 'gateway.register-success', 'gateway.register-failed', 'gateway.register-aborted', 'gateway.re-register-start', 'gateway.register-expired'] as const;
 
@@ -67,7 +68,7 @@ const BaseGatewayInput = z.object({
 /** Map a Prisma Gateway row to a GatewayDTO (no PEM fields). */
 function toDTO(row: {
   id: string;
-  siteGroupId: string;
+  siteId: string;
   label: string;
   kind: string;
   mode: string;
@@ -89,7 +90,7 @@ function toDTO(row: {
 }): GatewayDTO {
   return {
     id: row.id,
-    siteGroupId: row.siteGroupId,
+    siteGroupId: row.siteId,
     canvasNodeId: row.canvasNodeId ?? null,
     label: row.label,
     kind: row.kind as GatewayDTO['kind'],
@@ -115,9 +116,9 @@ export const gatewayRouter = router({
     .query(async ({ ctx, input }) => {
       const row = await ctx.prisma.gateway.findFirst({
         where: {
-          siteGroupId: input.siteGroupId,
+          siteId: input.siteGroupId,
           canvasNodeId: input.canvasNodeId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          site: { project: { orgId: ctx.orgId! } },
         },
       });
       return row ? toDTO(row) : null;
@@ -126,13 +127,13 @@ export const gatewayRouter = router({
   list: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       const rows = await ctx.prisma.gateway.findMany({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
         orderBy: { createdAt: 'asc' },
       });
       return rows.map(toDTO);
@@ -145,7 +146,7 @@ export const gatewayRouter = router({
       const row = await ctx.prisma.gateway.findFirst({
         where: {
           id: input.gatewayId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          site: { project: { orgId: ctx.orgId! } },
         },
       });
       if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
@@ -156,14 +157,14 @@ export const gatewayRouter = router({
   create: orgProcedure
     .input(BaseGatewayInput.extend({ siteGroupId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       const row = await ctx.prisma.gateway.create({
         data: {
-          siteGroupId: input.siteGroupId,
+          siteId: input.siteGroupId,
           label: input.label,
           kind: input.kind,
           mode: input.mode,
@@ -215,7 +216,7 @@ export const gatewayRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const row = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -277,19 +278,27 @@ export const gatewayRouter = router({
   detectBrokerEndpoint: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }): Promise<DetectBrokerEndpointResult> => {
-      const site = await ctx.prisma.site.findFirst({
+      const site = await ctx.prisma.broker.findFirst({
         where: {
-          siteGroupId: input.siteGroupId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          siteId: input.siteGroupId,
+          site: { project: { orgId: ctx.orgId! } },
         },
-        include: { siteGroup: { include: { project: { include: { instance: true } } } } },
       });
       if (!site || !site.controlaiTenantId || !site.controlaiSiteId) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'No provisioned site found in this SiteGroup' });
       }
 
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
+
       const tenant = await callDaemon<{ Domain?: string; domain?: string }>(
-        site.siteGroup.project.instance,
+        instance,
         `/v1/tenants/${site.controlaiTenantId}`,
       );
       const domain = (tenant.Domain ?? tenant.domain ?? '').trim();
@@ -297,7 +306,7 @@ export const gatewayRouter = router({
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Tenant domain is empty' });
       }
 
-      const brokerHost = new URL(site.siteGroup.project.instance.baseURL).hostname;
+      const brokerHost = new URL(instance.baseURL).hostname;
       const brokerPort = 8883;
       const tlsServername = `${site.controlaiSiteId}.${site.controlaiTenantId}.${domain}`;
       return {
@@ -311,27 +320,32 @@ export const gatewayRouter = router({
   detectBrokerEndpointForSite: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteId: z.string().cuid() }))
     .query(async ({ ctx, input }): Promise<DetectBrokerEndpointResult> => {
-      const site = await ctx.prisma.site.findFirst({
+      const site = await ctx.prisma.broker.findFirst({
         where: {
           id: input.siteId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          site: { project: { orgId: ctx.orgId! } },
         },
-        include: { siteGroup: { include: { project: { include: { instance: true } } } } },
       });
       if (!site || !site.controlaiTenantId || !site.controlaiSiteId) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Provisioned site not found' });
       }
 
-      const tenant = await callDaemon<{ Domain?: string; domain?: string }>(
-        site.siteGroup.project.instance,
-        `/v1/tenants/${site.controlaiTenantId}`,
-      );
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
+
+      const tenant = await callDaemon<{ Domain?: string; domain?: string }>(instance, `/v1/tenants/${site.controlaiTenantId}`);
       const domain = (tenant.Domain ?? tenant.domain ?? '').trim();
       if (!domain) {
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Tenant domain is empty' });
       }
 
-      const brokerHost = new URL(site.siteGroup.project.instance.baseURL).hostname;
+      const brokerHost = new URL(instance.baseURL).hostname;
       const brokerPort = 8883;
       const tlsServername = `${site.controlaiSiteId}.${site.controlaiTenantId}.${domain}`;
       return {
@@ -347,7 +361,7 @@ export const gatewayRouter = router({
     .input(z.object({ orgId: z.string().cuid(), gatewayId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
       const row = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -393,7 +407,7 @@ export const gatewayRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -405,12 +419,12 @@ export const gatewayRouter = router({
       }
 
       // Find the site and its associated daemon instance
-      const site = await ctx.prisma.site.findFirst({
+      const site = await ctx.prisma.broker.findFirst({
         where: {
           id: input.siteId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          site: { project: { orgId: ctx.orgId! } },
         },
-        include: { siteGroup: { include: { project: { include: { instance: true } } } } },
+        include: { site: { include: { project: { include: { instance: true } } } } },
       });
       if (!site) throw new TRPCError({ code: 'NOT_FOUND', message: 'Site not found' });
 
@@ -421,7 +435,14 @@ export const gatewayRouter = router({
         });
       }
 
-      const instance = site.siteGroup.project.instance;
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
 
       // Call PKI cert endpoint: POST /v1/tenants/{tid}/sites/{sid}/pki/certs
       interface PkiCertResponse {
@@ -492,16 +513,24 @@ export const gatewayRouter = router({
     .input(z.object({ orgId: z.string().cuid(), gatewayId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
-      const site = await ctx.prisma.site.findFirst({
-        where: { siteGroupId: gw.siteGroupId, siteGroup: { project: { orgId: ctx.orgId! } } },
-        include: { siteGroup: { include: { project: { include: { instance: true } } } } },
+      const site = await ctx.prisma.broker.findFirst({
+        where: { siteId: gw.siteId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!site || !site.controlaiTenantId || !site.controlaiSiteId) {
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'No provisioned site found for this gateway' });
+      }
+
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
       }
 
       const hasPem =
@@ -522,7 +551,7 @@ export const gatewayRouter = router({
         }
 
         const pkiPath = `/v1/tenants/${site.controlaiTenantId}/sites/${site.controlaiSiteId}/pki/certs`;
-        const certResp = await callDaemon<PkiCertResponse>(site.siteGroup.project.instance, pkiPath, {
+        const certResp = await callDaemon<PkiCertResponse>(instance, pkiPath, {
           method: 'POST',
           body: JSON.stringify({ gateway: gw.groupId }),
         });
@@ -532,7 +561,7 @@ export const gatewayRouter = router({
         let rootCaPem = certResp.ca_pem ?? '';
         if (!rootCaPem) {
           try {
-            const caResp = await callDaemon<{ ca_pem: string }>(site.siteGroup.project.instance, `/v1/tenants/${site.controlaiTenantId}/pki/ca`);
+            const caResp = await callDaemon<{ ca_pem: string }>(instance, `/v1/tenants/${site.controlaiTenantId}/pki/ca`);
             rootCaPem = caResp.ca_pem;
           } catch {
             rootCaPem = '';
@@ -578,12 +607,11 @@ export const gatewayRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const site = await ctx.prisma.site.findFirst({
+      const site = await ctx.prisma.broker.findFirst({
         where: {
-          siteGroupId: input.siteGroupId,
-          siteGroup: { project: { orgId: ctx.orgId! } },
+          siteId: input.siteGroupId,
+          site: { project: { orgId: ctx.orgId! } },
         },
-        include: { siteGroup: { include: { project: { include: { instance: true } } } } },
       });
       if (!site) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'No site found in this SiteGroup' });
@@ -603,7 +631,14 @@ export const gatewayRouter = router({
         ca_pem?: string;
       }
 
-      const instance = site.siteGroup.project.instance;
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
       const pkiPath = `/v1/tenants/${site.controlaiTenantId}/sites/${site.controlaiSiteId}/pki/certs`;
       let certResp: PkiCertResponse;
       try {
@@ -648,7 +683,7 @@ export const gatewayRouter = router({
     .input(z.object({ orgId: z.string().cuid(), gatewayId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -672,7 +707,7 @@ export const gatewayRouter = router({
     .input(z.object({ orgId: z.string().cuid(), gatewayId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -696,7 +731,7 @@ export const gatewayRouter = router({
     .input(z.object({ orgId: z.string().cuid(), gatewayId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -725,7 +760,7 @@ export const gatewayRouter = router({
       }
 
       const gw = await ctx.prisma.gateway.findFirst({
-        where: { id: input.gatewayId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
@@ -757,9 +792,9 @@ export const gatewayRouter = router({
       void BOARD_PROVISION_SEQUENCE;
       const gw = await ctx.prisma.gateway.findFirst({
         where: { id: input.gatewayId },
-        include: { siteGroup: { include: { project: true } } },
+        include: { site: { include: { project: true } } },
       });
-      if (!gw || gw.siteGroup.project.orgId !== ctx.orgId) {
+      if (!gw || gw.site.project.orgId !== ctx.orgId) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
@@ -806,9 +841,9 @@ export const gatewayRouter = router({
     .mutation(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
         where: { id: input.gatewayId },
-        include: { siteGroup: { include: { project: true } } },
+        include: { site: { include: { project: true } } },
       });
-      if (!gw || gw.siteGroup.project.orgId !== ctx.orgId) {
+      if (!gw || gw.site.project.orgId !== ctx.orgId) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
@@ -852,9 +887,9 @@ export const gatewayRouter = router({
     .mutation(async ({ ctx, input }) => {
       const gw = await ctx.prisma.gateway.findFirst({
         where: { id: input.gatewayId },
-        include: { siteGroup: { include: { project: true } } },
+        include: { site: { include: { project: true } } },
       });
-      if (!gw || gw.siteGroup.project.orgId !== ctx.orgId) {
+      if (!gw || gw.site.project.orgId !== ctx.orgId) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
@@ -919,7 +954,7 @@ export const gatewayRouter = router({
       if (!gw) throw new TRPCError({ code: 'NOT_FOUND' });
 
       if (input.mode === 're-register') {
-        const revoke = await revokeCert({ tenantId: gw.siteGroupId, fingerprint: gw.realUuid ?? '' });
+        const revoke = await revokeCert({ tenantId: gw.siteId, fingerprint: gw.realUuid ?? '' });
         if (!revoke.ok) console.warn('[gateway.re-register] revoke failed', revoke.message);
         recordRegistrationAudit(ctx.prisma, { orgId: ctx.orgId!, userId: ctx.userId, action: 'gateway.re-register-start', targetId: gw.deviceKey, metadata: { gatewayDeviceKey: gw.deviceKey, registrationSessionId: proposal.id } });
       }
@@ -936,8 +971,8 @@ export const gatewayRouter = router({
         for (const extra of input.decisions.acceptExtras) {
           if (!extra.placeOnCanvas) continue;
           const nodeId = `auto-${extra.discoveredRaw}`;
-          await tx.device.create({ data: { siteGroupId: gw.siteGroupId, canvasNodeId: nodeId, deviceTypeId: extra.deviceTypeId, parentDeviceKey: gw.deviceKey, shadowUuid: extra.discoveredRaw, realUuid: extra.discoveredRaw, registrationState: 'REGISTERED', simulationDesired: false } });
-          await appendNodeToNodeConfig(tx, gw.siteGroupId, { id: nodeId, type: 'deviceNode', position: { x: 0, y: 0 }, data: { label: nodeId, deviceTypeId: extra.deviceTypeId }, parentCanvasNodeId: gw.canvasNodeId });
+          await tx.device.create({ data: { siteId: gw.siteId, canvasNodeId: nodeId, deviceTypeId: extra.deviceTypeId, parentDeviceKey: gw.deviceKey, shadowUuid: extra.discoveredRaw, realUuid: extra.discoveredRaw, registrationState: 'REGISTERED', simulationDesired: false } });
+          await appendNodeToNodeConfig(tx, gw.siteId, { id: nodeId, type: 'deviceNode', position: { x: 0, y: 0 }, data: { label: nodeId, deviceTypeId: extra.deviceTypeId }, parentCanvasNodeId: gw.canvasNodeId });
         }
 
         for (const rejected of input.decisions.rejectShadows) {
@@ -969,6 +1004,6 @@ export const gatewayRouter = router({
   listStuckRegistrations: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      return ctx.prisma.registrationProposal.findMany({ where: { state: 'PROPOSED', expiresAt: { gt: new Date() }, gateway: { siteGroupId: input.siteGroupId } }, orderBy: { createdAt: 'desc' } });
+      return ctx.prisma.registrationProposal.findMany({ where: { state: 'PROPOSED', expiresAt: { gt: new Date() }, gateway: { siteId: input.siteGroupId } }, orderBy: { createdAt: 'desc' } });
     }),
 });

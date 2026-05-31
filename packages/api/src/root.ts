@@ -1,8 +1,8 @@
 import { router } from './trpc';
 import { orgRouter } from './routers/org';
 import { projectRouter } from './routers/project';
-import { siteGroupRouter } from './routers/siteGroup';
 import { siteRouter } from './routers/site';
+import { brokerRouter } from './routers/broker';
 import { instanceRouter } from './routers/instance';
 import { auditRouter } from './routers/audit';
 import { nodeConfigRouter } from './routers/nodeConfig';
@@ -13,12 +13,22 @@ import { dashboardRouter } from './routers/dashboard';
 import { gatewayRouter } from './routers/gateway';
 import { deviceRouter } from './routers/device';
 import { adminRouter } from './routers/admin';
+import { floorPlanRouter } from './routers/floorPlan';
+import { devicePlacementRouter } from './routers/devicePlacement';
+import { projectDashboardRouter } from './routers/projectDashboard';
+import { systemDefaultsRouter } from './routers/systemDefaults';
+import { incomingDeviceRouter } from './routers/incomingDevice';
 
 export const appRouter = router({
   org: orgRouter,
   project: projectRouter,
-  siteGroup: siteGroupRouter,
   site: siteRouter,
+  broker: brokerRouter,
+  floorPlan: floorPlanRouter,
+  devicePlacement: devicePlacementRouter,
+  projectDashboard: projectDashboardRouter,
+  // Backward compatibility: retain siteGroup namespace as an alias of site.
+  siteGroup: siteRouter,
   instance: instanceRouter,
   audit: auditRouter,
   nodeConfig: nodeConfigRouter,
@@ -29,6 +39,8 @@ export const appRouter = router({
   gateway: gatewayRouter,
   device: deviceRouter,
   admin: adminRouter,
+  systemDefaults: systemDefaultsRouter,
+  incomingDevice: incomingDeviceRouter,
 });
 
 export type AppRouter = typeof appRouter;

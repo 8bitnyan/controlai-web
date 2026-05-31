@@ -68,13 +68,12 @@ export async function startBridge(): Promise<void> {
 
     const gateway = await prisma.gateway.findFirst({
       where: { clientId },
-      select: { canvasNodeId: true, siteGroupId: true },
+      select: { canvasNodeId: true, siteId: true },
     });
     if (!gateway?.canvasNodeId) return;
 
-    const site = await prisma.site.findFirst({
-      where: { siteGroupId: gateway.siteGroupId },
-      orderBy: { updatedAt: 'desc' },
+    const site = await prisma.broker.findUnique({
+      where: { id: gateway.siteId },
       select: { id: true },
     });
     if (!site) return;

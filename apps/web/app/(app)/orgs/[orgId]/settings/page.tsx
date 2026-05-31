@@ -236,7 +236,7 @@ export default function OrgSettingsPage() {
               <div>
                 <p className="text-sm font-medium">Delete this organisation</p>
                 <p className="text-xs text-muted-foreground">
-                  All projects and site groups will be permanently deleted.
+                  이 작업은 되돌릴 수 없습니다. 모든 프로젝트와 현장이 영구적으로 삭제됩니다.
                 </p>
               </div>
               <DeleteConfirmDialog

@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { trpc } from '@/lib/trpc/client';
 import type { GatewayDTO } from '@controlai-web/shared-types';
 import { Badge } from '@/components/ui/badge';
-import { useSiteGroupInbound } from '@/hooks/use-sitegroup-inbound';
+import { isBrokerMessage, useSiteInbound } from '@/hooks/use-site-inbound';
 
 interface Message {
   id: string;
@@ -222,14 +222,23 @@ export function SensorIoStream({ orgId, siteGroupId }: SensorIoStreamProps) {
   const inboundEsRef = useRef<EventSource | null>(null);
 
   // We need a siteId to open the bridge stream.
-  useSiteGroupInbound({
+  useSiteInbound({
     orgId,
     siteGroupId,
     enabled: !!inboundGwId,
     onStatusChange: (s) => setInboundConn(s === 'disconnected' ? 'closed' : s),
     onMessage: (data) => {
-      if (inboundGwId && inboundGw?.clientId && data.clientId !== inboundGw.clientId && data.source !== 'board') return;
-      appendInbound({ id: crypto.randomUUID(), ts: data.ts, topic: data.topic, summary: `${data.payloadSummary} (${data.source})` });
+      if (!isBrokerMessage(data)) return;
+      const payload = data.payload as
+        | { source?: string; ts?: number; topic?: string; payloadSummary?: string; clientId?: string }
+        | undefined;
+      if (inboundGwId && inboundGw?.clientId && payload?.clientId !== inboundGw.clientId && payload?.source !== 'board') return;
+      appendInbound({
+        id: crypto.randomUUID(),
+        ts: payload?.ts ?? (Date.parse(data.timestamp) || Date.now()),
+        topic: payload?.topic ?? data.topic,
+        summary: `${payload?.payloadSummary ?? ''} (${payload?.source ?? 'unknown'})`,
+      });
     },
   });
 

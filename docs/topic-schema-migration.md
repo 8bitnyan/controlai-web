@@ -4,7 +4,7 @@ The legacy MQTT topic format is `modules/{groupId}/{NBIRTH|NDATA|NDEATH}/{client
 with CBOR payloads. The new topic format is
 `controlai/{siteId}/{deviceKey}/{dataType}` with JSON payloads.
 
-Each `SiteGroup` carries a `topicSchemaMode` flag with three values:
+Each Site (현장; physical table `SiteGroup`) carries a `topicSchemaMode` flag with three values:
 
 | mode    | publishes to            | subscribes to              |
 | ------- | ----------------------- | -------------------------- |

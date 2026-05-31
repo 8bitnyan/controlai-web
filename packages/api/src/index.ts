@@ -12,3 +12,6 @@ export type { DaemonHealthResponse } from './lib/daemon-client';
 export { enforceGatewayDeviceKeyStartupGate } from './lib/startup-gate';
 export { startDeviceCanvasReconcileJob } from './jobs';
 export { startRegistrationProposalExpireJob } from './jobs';
+export { getPoolId } from './lib/get-pool-id';
+export { descendantsOfPool } from './lib/pool-descendants';
+export { bootstrapAdmin } from './lib/bootstrap-admin';

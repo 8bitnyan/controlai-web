@@ -4,48 +4,57 @@ export type SseMessageHandler = (message: string) => void;
 
 /**
  * In-process EventEmitter-based SSE fanout.
- * One MQTT subscriber per site fans out to N SSE clients.
+ * One MQTT subscriber per pool fans out to N SSE clients.
  */
 class SseFanout extends EventEmitter {
-  /** Map<siteId, Set<handler>> — tracks subscriber counts per site */
-  private readonly siteSubscribers = new Map<string, Set<SseMessageHandler>>();
+  /** Map<poolId, Set<handler>> — tracks subscriber counts per pool */
+  private readonly poolSubscribers = new Map<string, Set<SseMessageHandler>>();
 
-  subscribe(siteId: string, handler: SseMessageHandler): void {
-    if (!this.siteSubscribers.has(siteId)) {
-      this.siteSubscribers.set(siteId, new Set());
+  subscribe(poolId: string, handler: SseMessageHandler): void {
+    if (!this.poolSubscribers.has(poolId)) {
+      this.poolSubscribers.set(poolId, new Set());
     }
-    this.siteSubscribers.get(siteId)!.add(handler);
-    this.on(`msg:${siteId}`, handler);
+    this.poolSubscribers.get(poolId)!.add(handler);
+    this.on(`msg:${poolId}`, handler);
   }
 
-  unsubscribe(siteId: string, handler: SseMessageHandler): void {
-    this.off(`msg:${siteId}`, handler);
-    const set = this.siteSubscribers.get(siteId);
+  unsubscribe(poolId: string, handler: SseMessageHandler): void {
+    this.off(`msg:${poolId}`, handler);
+    const set = this.poolSubscribers.get(poolId);
     if (set) {
       set.delete(handler);
       if (set.size === 0) {
-        this.siteSubscribers.delete(siteId);
+        this.poolSubscribers.delete(poolId);
       }
     }
   }
 
-  emit(siteId: string, message: string): boolean;
+  emit(poolId: string, message: string): boolean;
   emit(eventName: string | symbol, ...args: unknown[]): boolean;
-  emit(siteIdOrEvent: string | symbol, ...args: unknown[]): boolean {
-    if (typeof siteIdOrEvent === 'string' && !siteIdOrEvent.startsWith('msg:')) {
-      return super.emit(`msg:${siteIdOrEvent}`, args[0]);
+  emit(poolIdOrEvent: string | symbol, ...args: unknown[]): boolean {
+    if (typeof poolIdOrEvent === 'string' && !poolIdOrEvent.startsWith('msg:')) {
+      return super.emit(`msg:${poolIdOrEvent}`, args[0]);
     }
-    return super.emit(siteIdOrEvent, ...args);
+    return super.emit(poolIdOrEvent, ...args);
   }
 
-  /** Number of SSE clients subscribed to a site */
-  subscriberCount(siteId: string): number {
-    return this.siteSubscribers.get(siteId)?.size ?? 0;
+  emitIncomingDeviceUpserted(poolId: string, incomingId: string): boolean {
+    const event = {
+      event: 'incoming-device-upserted',
+      incomingId,
+    } as const;
+
+    return this.emit(poolId, JSON.stringify(event));
   }
 
-  /** All sites with at least 1 subscriber */
-  activeSiteIds(): string[] {
-    return [...this.siteSubscribers.keys()];
+  /** Number of SSE clients subscribed to a pool */
+  subscriberCount(poolId: string): number {
+    return this.poolSubscribers.get(poolId)?.size ?? 0;
+  }
+
+  /** All pools with at least 1 subscriber */
+  activePoolIds(): string[] {
+    return [...this.poolSubscribers.keys()];
   }
 }
 

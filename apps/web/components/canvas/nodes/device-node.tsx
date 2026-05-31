@@ -24,7 +24,7 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
   const { orgId, siteGroupId } = useCanvasContext();
   const device = useCanvasStore((state) => state.getDeviceByCanvasNodeId(id));
   const isBroker = manifest.category === 'broker';
-  const { data: sites = [] } = trpc.site.list.useQuery({ orgId, siteGroupId }, { enabled: isBroker });
+  const { data: sites = [] } = trpc.broker.list.useQuery({ orgId, siteGroupId }, { enabled: isBroker });
   const boundSite = isBroker ? sites.find((s) => s.canvasNodeId === id) : null;
   const nodeType = (manifest.category === 'tsdb' ? 'timescaledb' : manifest.category) as NodeType;
   const identity = !device

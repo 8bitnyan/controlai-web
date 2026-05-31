@@ -1,3 +1,4 @@
+/** Invoked only from `bootstrapAdmin`. */
 import type { PrismaClient } from '@controlai-web/db';
 import { encryptToken } from './crypto';
 

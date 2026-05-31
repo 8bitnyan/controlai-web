@@ -57,7 +57,7 @@ describe('device router', () => {
     });
     it('parent in different siteGroup -> BAD_REQUEST', async () => {
       const p = makePrisma();
-      p.device.findUnique.mockResolvedValueOnce({ deviceKey: 'p1', siteGroupId: SG2 });
+      p.device.findUnique.mockResolvedValueOnce({ deviceKey: 'p1', siteId: SG2 });
       await expect(makeCaller(p).device.create({ ...baseCreate, parentDeviceKey: 'p1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
     it('canvasNodeId collision -> CONFLICT', async () => {
@@ -67,7 +67,7 @@ describe('device router', () => {
     });
     it('allows same-site parent', async () => {
       const p = makePrisma();
-      p.device.findUnique.mockResolvedValueOnce({ deviceKey: 'p1', siteGroupId: SG1 }).mockResolvedValueOnce(null);
+      p.device.findUnique.mockResolvedValueOnce({ deviceKey: 'p1', siteId: SG1 }).mockResolvedValueOnce(null);
       p.device.create.mockResolvedValue({ deviceKey: 'd1' });
       await expect(makeCaller(p).device.create({ ...baseCreate, parentDeviceKey: 'p1' })).resolves.toBeDefined();
     });
@@ -142,7 +142,7 @@ describe('device router', () => {
   });
 
   describe('list', () => {
-    it('filter by siteGroupId', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1 }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ siteGroupId: SG1 }) })); });
+    it('filter by siteGroupId', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1 }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ siteId: SG1 }) })); });
     it('filter by registrationState', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1, registrationState: 'REGISTERED' }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ registrationState: 'REGISTERED' }) })); });
     it('filter by deviceTypeId', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1, deviceTypeId: 'core-generic-sensor' }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ deviceTypeId: 'core-generic-sensor' }) })); });
     it('filter by parentDeviceKey', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1, parentDeviceKey: 'p1' }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ parentDeviceKey: 'p1' }) })); });
@@ -151,7 +151,7 @@ describe('device router', () => {
   });
 
   describe('setSiteGroupSimulation', () => {
-    it('bulk updates all in siteGroup', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 3 }); await makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: true }); expect(p.device.updateMany).toHaveBeenCalledWith({ where: { siteGroupId: SG1 }, data: { simulationDesired: true } }); });
+    it('bulk updates all in siteGroup', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 3 }); await makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: true }); expect(p.device.updateMany).toHaveBeenCalledWith({ where: { siteId: SG1 }, data: { simulationDesired: true } }); });
     it('POSTs to simulator endpoint', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 1 }); await makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: true }); expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining(`/sitegroups/${SG1}/simulation`), expect.objectContaining({ method: 'POST' })); });
     it('writes bulk toggle audit', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 2 }); await makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: false }); expect(writeAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'device.bulk-simulation-toggle' })); });
     it('tolerates simulator failure', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 2 }); vi.spyOn(global, 'fetch').mockRejectedValueOnce(new Error('down')); await expect(makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: false })).resolves.toMatchObject({ simulatorContact: 'failed' }); });
@@ -163,6 +163,6 @@ describe('device router', () => {
     it('update missing row -> NOT_FOUND', async () => { const p = makePrisma(); p.device.findUnique.mockResolvedValue(null); await expect(makeCaller(p).device.update({ orgId: ORG_ID, deviceKey: 'missing' })).rejects.toMatchObject({ code: 'NOT_FOUND' }); });
     it('update allows config change when UNREGISTERED', async () => { const p = makePrisma(); p.device.findUnique.mockResolvedValue({ deviceKey: 'd1', registrationState: 'UNREGISTERED' }); p.device.update.mockResolvedValue({ deviceKey: 'd1' }); await expect(makeCaller(p).device.update({ orgId: ORG_ID, deviceKey: 'd1', config: { x: 1 }, portBindings: { p: 1 } })).resolves.toBeDefined(); });
     it('setSiteGroupSimulation success payload', async () => { const p = makePrisma(); p.device.updateMany.mockResolvedValue({ count: 1 }); await expect(makeCaller(p).device.setSiteGroupSimulation({ orgId: ORG_ID, siteGroupId: SG1, desired: true })).resolves.toEqual({ success: true, affectedCount: 1, simulatorContact: 'ok' }); });
-    it('list with all filters keeps all where fields', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1, registrationState: 'REGISTERED', deviceTypeId: 'core-generic-sensor', parentDeviceKey: 'p1' }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { siteGroupId: SG1, registrationState: 'REGISTERED', deviceTypeId: 'core-generic-sensor', parentDeviceKey: 'p1' } })); });
+    it('list with all filters keeps all where fields', async () => { const p = makePrisma(); p.device.findMany.mockResolvedValue([]); await makeCaller(p).device.list({ orgId: ORG_ID, siteGroupId: SG1, registrationState: 'REGISTERED', deviceTypeId: 'core-generic-sensor', parentDeviceKey: 'p1' }); expect(p.device.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { siteId: SG1, registrationState: 'REGISTERED', deviceTypeId: 'core-generic-sensor', parentDeviceKey: 'p1' } })); });
   });
 });

@@ -66,7 +66,7 @@ export function GatewayDialog({ open, onClose, orgId, siteGroupId, existing }: G
   const [jsonTopicTemplate, setJsonTopicTemplate] = useState(existing?.jsonTopicTemplate ?? '');
 
   const [error, setError] = useState<string | null>(null);
-  const { data: sites = [] } = trpc.site.list.useQuery({ orgId, siteGroupId });
+  const { data: sites = [] } = trpc.broker.list.useQuery({ orgId, siteGroupId });
   const provisionedSites = sites.filter((s) => Boolean(s.controlaiSiteId));
 
   useEffect(() => {

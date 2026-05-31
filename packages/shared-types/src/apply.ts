@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 // ─── Op types ─────────────────────────────────────────────────────────────────
 
+// DO NOT RENAME — daemon API contract
 export const OP_TYPES = [
   'createTenant',
   'createSite',

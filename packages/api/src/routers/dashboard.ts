@@ -46,13 +46,13 @@ export const dashboardRouter = router({
   load: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       const dashboard = await ctx.prisma.dashboard.findUnique({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
       });
 
       if (!dashboard) return null;
@@ -69,7 +69,7 @@ export const dashboardRouter = router({
           if (!clientId) return widget;
 
           const gateway = await ctx.prisma.gateway.findFirst({
-            where: { siteGroupId: input.siteGroupId, clientId },
+            where: { siteId: input.siteGroupId, clientId },
             select: { deviceKey: true },
           });
 
@@ -126,15 +126,15 @@ export const dashboardRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
+      const sg = await ctx.prisma.site.findFirst({
         where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       return ctx.prisma.dashboard.upsert({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId: input.siteGroupId },
         create: {
-          siteGroupId: input.siteGroupId,
+          siteId: input.siteGroupId,
           layout: input.layout as Prisma.InputJsonValue,
         },
         update: {

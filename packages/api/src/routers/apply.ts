@@ -16,6 +16,7 @@ function isInfraDeviceType(deviceTypeId: string | null | undefined): boolean {
 }
 import { encryptToken } from '../lib/crypto';
 import type { Prisma } from '@controlai-web/db';
+import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 
 type ApplyGraphNode = { id: string; type: string; data: Record<string, unknown> };
 type ApplyGraphEdge = { id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string };
@@ -28,20 +29,20 @@ function inferGatewayLabel(node: ApplyGraphNode): string {
 
 async function bindDeviceSiteRecursively(
   prisma: typeof import('@controlai-web/db').prisma,
-  siteGroupId: string,
+  siteId: string,
   canvasNodeId: string,
-  newSiteId: string,
+  brokerId: string,
 ): Promise<string[]> {
   const root = await prisma.device.updateMany({
-    where: { siteGroupId, canvasNodeId },
-    data: { siteId: newSiteId },
+    where: { siteId, canvasNodeId },
+    data: { brokerId },
   });
   if (root.count === 0) return [];
 
   // Infra devices (broker/ingest/tsdb/monitoring) are considered REGISTERED
   // as soon as Apply binds them to a Site — there is no physical board to provision.
   const rootDevices = await prisma.device.findMany({
-    where: { siteGroupId, canvasNodeId },
+    where: { siteId, canvasNodeId },
     select: { deviceKey: true, deviceTypeId: true, registrationState: true },
   });
   const rootInfraKeys = rootDevices
@@ -57,8 +58,8 @@ async function bindDeviceSiteRecursively(
   const affectedKeys: string[] = [];
 
   const queue = (
-    await prisma.device.findMany({
-      where: { siteGroupId, canvasNodeId },
+      await prisma.device.findMany({
+      where: { siteId, canvasNodeId },
       select: { deviceKey: true },
     })
   ).map((d) => d.deviceKey);
@@ -69,14 +70,14 @@ async function bindDeviceSiteRecursively(
     const parentDeviceKey = queue.shift();
     if (!parentDeviceKey) continue;
     const children = await prisma.device.findMany({
-      where: { siteGroupId, parentDeviceKey },
+      where: { siteId, parentDeviceKey },
       select: { deviceKey: true },
     });
     if (children.length === 0) continue;
     const childKeys = children.map((child) => child.deviceKey);
     await prisma.device.updateMany({
-      where: { siteGroupId, deviceKey: { in: childKeys } },
-      data: { siteId: newSiteId },
+      where: { siteId, deviceKey: { in: childKeys } },
+      data: { brokerId },
     });
     const childRows = await prisma.device.findMany({
       where: { deviceKey: { in: childKeys } },
@@ -184,20 +185,20 @@ export const applyRouter = router({
   preview: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
-        where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
-        include: { project: { include: { instance: true } } },
+      const siteId = input.siteGroupId;
+      const sg = await ctx.prisma.site.findFirst({
+        where: { id: siteId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       // Load the active NodeConfig, or fall back to the latest draft for first-time apply
       const nodeConfig =
         (await ctx.prisma.nodeConfig.findFirst({
-          where: { siteGroupId: input.siteGroupId, isActive: true },
+          where: { siteId, isActive: true },
           orderBy: { version: 'desc' },
         })) ??
         (await ctx.prisma.nodeConfig.findFirst({
-          where: { siteGroupId: input.siteGroupId },
+          where: { siteId },
           orderBy: { version: 'desc' },
         }));
 
@@ -208,7 +209,14 @@ export const applyRouter = router({
         });
       }
 
-      const instance = sg.project.instance;
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
 
       // Fetch current daemon state via the shared helper so preview and
       // commit compute identical planHashes.
@@ -217,11 +225,11 @@ export const applyRouter = router({
       const nodes = nodeConfig.nodes as unknown as ApplyGraphNode[];
       const edges = nodeConfig.edges as unknown as ApplyGraphEdge[];
 
-      const site = await ctx.prisma.site.findFirst({
-        where: { siteGroupId: input.siteGroupId },
+      const site = await ctx.prisma.broker.findFirst({
+        where: { siteId },
       });
-      const existingSites = await ctx.prisma.site.findMany({
-        where: { siteGroupId: input.siteGroupId },
+      const existingSites = await ctx.prisma.broker.findMany({
+        where: { siteId },
         select: {
           canvasNodeId: true,
           controlaiTenantId: true,
@@ -229,11 +237,11 @@ export const applyRouter = router({
         },
       });
       const devices = await ctx.prisma.device.findMany({
-        where: { siteGroupId: input.siteGroupId },
-        select: { canvasNodeId: true, siteId: true },
+        where: { siteId },
+        select: { canvasNodeId: true, brokerId: true },
       });
       const devicesByCanvasNodeId = new Map(
-        devices.map((device) => [device.canvasNodeId, { siteId: device.siteId }]),
+        devices.map((device) => [device.canvasNodeId, { siteId: device.brokerId }]),
       );
 
       const plan = synthesizePlan(
@@ -262,9 +270,9 @@ export const applyRouter = router({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
-        where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
-        include: { project: { include: { instance: true } } },
+      const siteId = input.siteGroupId;
+      const sg = await ctx.prisma.site.findFirst({
+        where: { id: siteId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
@@ -280,11 +288,11 @@ export const applyRouter = router({
       // Validate plan hash hasn't changed (re-derive from active NodeConfig or latest draft)
       const nodeConfig =
         (await ctx.prisma.nodeConfig.findFirst({
-          where: { siteGroupId: input.siteGroupId, isActive: true },
+          where: { siteId, isActive: true },
           orderBy: { version: 'desc' },
         })) ??
         (await ctx.prisma.nodeConfig.findFirst({
-          where: { siteGroupId: input.siteGroupId },
+          where: { siteId },
           orderBy: { version: 'desc' },
         }));
       if (!nodeConfig) {
@@ -297,11 +305,20 @@ export const applyRouter = router({
       const nodes = nodeConfig.nodes as unknown as ApplyGraphNode[];
       const edges = nodeConfig.edges as unknown as ApplyGraphEdge[];
 
-      const daemonState = await fetchDaemonState(sg.project.instance);
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
 
-      const site = await ctx.prisma.site.findFirst({ where: { siteGroupId: input.siteGroupId } });
-      const existingSites = await ctx.prisma.site.findMany({
-        where: { siteGroupId: input.siteGroupId },
+      const daemonState = await fetchDaemonState(instance);
+
+      const site = await ctx.prisma.broker.findFirst({ where: { siteId } });
+      const existingSites = await ctx.prisma.broker.findMany({
+        where: { siteId },
         select: {
           canvasNodeId: true,
           controlaiTenantId: true,
@@ -309,11 +326,11 @@ export const applyRouter = router({
         },
       });
       const devices = await ctx.prisma.device.findMany({
-        where: { siteGroupId: input.siteGroupId },
-        select: { canvasNodeId: true, siteId: true },
+        where: { siteId },
+        select: { canvasNodeId: true, brokerId: true },
       });
       const devicesByCanvasNodeId = new Map(
-        devices.map((device) => [device.canvasNodeId, { siteId: device.siteId }]),
+        devices.map((device) => [device.canvasNodeId, { siteId: device.brokerId }]),
       );
       const recomputedPlan = synthesizePlan(
         nodes,
@@ -331,13 +348,12 @@ export const applyRouter = router({
         });
       }
 
-      const instance = sg.project.instance;
       const opResults: OpResult[] = [];
       let success = true;
       let failedAt: number | null = null;
 
-      let tenantId: string | null = site?.controlaiTenantId ?? null;
-      let siteId: string | null = site?.controlaiSiteId ?? null;
+      let daemonTenantId: string | null = site?.controlaiTenantId ?? null;
+      let daemonSiteId: string | null = site?.controlaiSiteId ?? null;
 
       for (let i = 0; i < plan.ops.length; i++) {
         const op = plan.ops[i]!;
@@ -356,12 +372,12 @@ export const applyRouter = router({
           const driverConfig = body.driverConfig ?? {};
           try {
             // Find Site bound to this broker canvas node and update.
-            const targetSite = await ctx.prisma.site.findFirst({
-              where: { siteGroupId: input.siteGroupId, canvasNodeId: op.nodeId ?? undefined },
+            const targetSite = await ctx.prisma.broker.findFirst({
+              where: { siteId, canvasNodeId: op.nodeId ?? undefined },
               select: { id: true },
             });
             if (targetSite) {
-              await ctx.prisma.site.update({
+              await ctx.prisma.broker.update({
                 where: { id: targetSite.id },
                 data: { driverId, driverConfig: driverConfig as never },
               });
@@ -411,8 +427,8 @@ export const applyRouter = router({
             break;
           }
           try {
-            const sg = await ctx.prisma.siteGroup.findUnique({
-              where: { id: input.siteGroupId },
+             const sg = await ctx.prisma.site.findUnique({
+               where: { id: siteId },
               select: { topicSchemaMode: true },
             });
             const current = sg?.topicSchemaMode ?? 'legacy';
@@ -428,7 +444,7 @@ export const applyRouter = router({
             // DAEJAK guard: if 'new', refuse when any Gateway in SiteGroup has 24-hex clientId.
             if (mode === 'new') {
               const gws = await ctx.prisma.gateway.findMany({
-                where: { siteGroupId: input.siteGroupId },
+                where: { siteId },
                 select: { clientId: true },
               });
               const blocked = gws.find((g) => /^[0-9A-F]{24}$/.test(g.clientId));
@@ -438,15 +454,15 @@ export const applyRouter = router({
                 );
               }
             }
-            await ctx.prisma.siteGroup.update({
-              where: { id: input.siteGroupId },
+            await ctx.prisma.site.update({
+              where: { id: siteId },
               data: { topicSchemaMode: mode },
             });
             await writeAudit(ctx.prisma, {
               orgId: ctx.orgId,
               userId: ctx.userId ?? null,
               action: 'apply.migrate-topic-schema',
-              targetId: input.siteGroupId,
+               targetId: input.siteGroupId,
               targetType: 'SiteGroup',
               metadata: { before: current, after: mode },
             });
@@ -469,15 +485,15 @@ export const applyRouter = router({
         }
 
         const { result, tenantId: newTenantId, siteId: newSiteId } = await executeOp(op, instance, {
-          tenantId,
-          siteId,
+          tenantId: daemonTenantId,
+          controlaiSiteId: daemonSiteId,
         });
 
         // Replace the running entry with the actual result
         opResults[opResults.length - 1] = result;
 
-        if (newTenantId) tenantId = newTenantId;
-        if (newSiteId) siteId = newSiteId;
+        if (newTenantId) daemonTenantId = newTenantId;
+        if (newSiteId) daemonSiteId = newSiteId;
 
         if (result.status === 'failed') {
           success = false;
@@ -494,42 +510,45 @@ export const applyRouter = router({
         // succeeds with 0 rows if no Site exists yet — auto-create one so
         // downstream flows (gateway.issueFromDaemon) can find it.
         if (op.type === 'createSite') {
-          if (!tenantId || !siteId) {
+          if (!daemonTenantId || !daemonSiteId) {
             console.warn('[apply.commit] createSite succeeded but tenantId/siteId unresolved', {
               opId: op.id,
-              tenantId,
-              siteId,
+              tenantId: daemonTenantId,
+              siteId: daemonSiteId,
               daemonResponseBody: result.daemonResponseBody,
             });
             continue;
           }
           const canvasNodeId = op.nodeId;
+          let brokerIdForBinding: string | null = null;
           try {
-            const existing = await ctx.prisma.site.findFirst({
+            const existing = await ctx.prisma.broker.findFirst({
               where: {
-                siteGroupId: input.siteGroupId,
+                siteId,
                 canvasNodeId: canvasNodeId ?? null,
               },
             });
             if (existing) {
-              await ctx.prisma.site.update({
+              await ctx.prisma.broker.update({
                 where: { id: existing.id },
                 data: {
-                  controlaiTenantId: tenantId,
-                  controlaiSiteId: siteId,
+                  controlaiTenantId: daemonTenantId,
+                  controlaiSiteId: daemonSiteId,
                   canvasNodeId: canvasNodeId ?? existing.canvasNodeId,
                 },
               });
+              brokerIdForBinding = existing.id;
             } else {
-              await ctx.prisma.site.create({
+              const created = await ctx.prisma.broker.create({
                 data: {
-                  siteGroupId: input.siteGroupId,
+                  siteId,
                   name: sg.name,
                   canvasNodeId: canvasNodeId ?? null,
-                  controlaiTenantId: tenantId,
-                  controlaiSiteId: siteId,
+                  controlaiTenantId: daemonTenantId,
+                  controlaiSiteId: daemonSiteId,
                 },
               });
+              brokerIdForBinding = created.id;
             }
           } catch (err) {
             console.warn('[apply.commit] site upsert failed', { opId: op.id, error: err });
@@ -547,26 +566,26 @@ export const applyRouter = router({
           }
 
           type DaemonTenantRaw = { Domain?: string; domain?: string };
-          const tenant = await callDaemon<DaemonTenantRaw>(instance, `/v1/tenants/${tenantId}`);
+          const tenant = await callDaemon<DaemonTenantRaw>(instance, `/v1/tenants/${daemonTenantId}`);
           const domain = (tenant.Domain ?? tenant.domain ?? '').trim();
           if (domain) {
-            await ctx.prisma.site.updateMany({
-              where: {
-                siteGroupId: input.siteGroupId,
-                canvasNodeId: canvasNodeId ?? null,
-              },
-              data: { tlsServername: `${siteId}.${tenantId}.${domain}` },
+              await ctx.prisma.broker.updateMany({
+                where: {
+                  siteId,
+                  canvasNodeId: canvasNodeId ?? null,
+                },
+              data: { tlsServername: `${daemonSiteId}.${daemonTenantId}.${domain}` },
             });
           } else {
-            console.warn(`[apply.commit] tenant domain empty; skipping site tlsServername stamp (tenant=${tenantId})`);
+            console.warn(`[apply.commit] tenant domain empty; skipping site tlsServername stamp (tenant=${daemonTenantId})`);
           }
 
-          if (canvasNodeId) {
+          if (canvasNodeId && brokerIdForBinding) {
             const affectedDeviceKeys = await bindDeviceSiteRecursively(
               ctx.prisma,
-              input.siteGroupId,
-              canvasNodeId,
               siteId,
+              canvasNodeId,
+              brokerIdForBinding,
             );
             for (const deviceKey of affectedDeviceKeys) {
               void writeAudit(ctx.prisma, {
@@ -581,16 +600,16 @@ export const applyRouter = router({
           }
         }
 
-        if (op.type === 'issueCert' && tenantId && siteId && result.daemonResponseBody) {
+        if (op.type === 'issueCert' && daemonTenantId && daemonSiteId && result.daemonResponseBody) {
           const body = result.daemonResponseBody as Record<string, unknown>;
           const cert = typeof body.cert_pem === 'string' ? body.cert_pem : typeof body.clientCertPem === 'string' ? body.clientCertPem : null;
           const key = typeof body.key_pem === 'string' ? body.key_pem : typeof body.clientKeyPem === 'string' ? body.clientKeyPem : null;
           const ca = typeof body.ca_pem === 'string' ? body.ca_pem : typeof body.rootCaPem === 'string' ? body.rootCaPem : null;
           if (cert && key) {
-            await ctx.prisma.site.updateMany({
-              where: { siteGroupId: input.siteGroupId, controlaiTenantId: tenantId, controlaiSiteId: siteId },
-              data: { mqttCert: encryptToken(cert), mqttKey: encryptToken(key) },
-            });
+             await ctx.prisma.broker.updateMany({
+               where: { siteId, controlaiTenantId: daemonTenantId, controlaiSiteId: daemonSiteId },
+                data: { mqttCert: encryptToken(cert), mqttKey: encryptToken(key) },
+              });
           }
           if (!cert || !key) {
             // No cert material to provision gateways with; skip auto-create.
@@ -602,11 +621,11 @@ export const applyRouter = router({
           // If the daemon's issueCert response omits ca_pem, skip the auto-
           // create entirely so we don't poison the Gateway row with a wrong CA.
           if (!ca) {
-            console.warn('[apply.commit] issueCert response missing ca_pem; skipping gateway auto-create to avoid poisoning rootCa', { tenantId, siteId });
+            console.warn('[apply.commit] issueCert response missing ca_pem; skipping gateway auto-create to avoid poisoning rootCa', { tenantId: daemonTenantId, siteId: daemonSiteId });
           }
           const caPem: string | null = ca;
           const gatewayNodes = nodes.filter((node) => String(node.data?.deviceTypeId ?? '').includes('gateway'));
-          const sites = await ctx.prisma.site.findMany({ where: { siteGroupId: input.siteGroupId } });
+           const sites = await ctx.prisma.broker.findMany({ where: { siteId } });
           const siteByCanvasNode = new Map(sites.map((s) => [s.canvasNodeId, s]));
           const domain = (new URL(instance.baseURL)).hostname;
           for (const gatewayNode of gatewayNodes) {
@@ -617,7 +636,7 @@ export const applyRouter = router({
             if (!boundSite?.controlaiSiteId || !boundSite.controlaiTenantId) continue;
             const endpointHost = boundSite.tlsServername ?? `${boundSite.controlaiSiteId}.${boundSite.controlaiTenantId}.${domain}`;
             const gatewayDeviceRow = await ctx.prisma.device.findFirst({
-              where: { siteGroupId: input.siteGroupId, canvasNodeId: gatewayNode.id },
+               where: { siteId, canvasNodeId: gatewayNode.id },
               select: { deviceKey: true },
             });
             if (!caPem) {
@@ -641,13 +660,13 @@ export const applyRouter = router({
               ...(gatewayDeviceRow?.deviceKey ? { deviceKey: gatewayDeviceRow.deviceKey } : {}),
             };
             const existingGateway = await ctx.prisma.gateway.findFirst({
-              where: { siteGroupId: input.siteGroupId, canvasNodeId: gatewayNode.id },
+               where: { siteId, canvasNodeId: gatewayNode.id },
               select: { id: true },
             });
             if (existingGateway) {
               await ctx.prisma.gateway.update({ where: { id: existingGateway.id }, data: gatewayData });
             } else {
-              await ctx.prisma.gateway.create({ data: { siteGroupId: input.siteGroupId, canvasNodeId: gatewayNode.id, ...gatewayData } });
+               await ctx.prisma.gateway.create({ data: { siteId, canvasNodeId: gatewayNode.id, ...gatewayData } });
             }
           }
           }
@@ -668,8 +687,8 @@ export const applyRouter = router({
             return tid.includes('gateway');
           });
           if (allGatewayNodes.length > 0) {
-            const sites = await ctx.prisma.site.findMany({
-              where: { siteGroupId: input.siteGroupId },
+             const sites = await ctx.prisma.broker.findMany({
+               where: { siteId },
               select: { id: true, canvasNodeId: true, controlaiTenantId: true, controlaiSiteId: true, tlsServername: true, mqttCert: true, mqttKey: true },
             });
             const siteByCanvas = new Map(sites.map((s) => [s.canvasNodeId, s]));
@@ -711,7 +730,7 @@ export const applyRouter = router({
                       console.warn('[apply.commit] daemon mint missing ca_pem; gateway will be unable to verify server cert', { siteId: boundSite.id });
                     }
                     caPemRaw = mint.ca_pem ?? '';
-                    await ctx.prisma.site.update({
+                     await ctx.prisma.broker.update({
                       where: { id: boundSite.id },
                       data: { mqttCert: certPemEnc, mqttKey: keyPemEnc },
                     });
@@ -726,7 +745,7 @@ export const applyRouter = router({
               // Link Gateway → gateway Device so the simulator's
               // reconcileSiteGroup (which looks up Gateway by deviceKey) can find it.
               const gatewayDevice = await ctx.prisma.device.findFirst({
-                where: { siteGroupId: input.siteGroupId, canvasNodeId: gwNode.id },
+                 where: { siteId, canvasNodeId: gwNode.id },
                 select: { deviceKey: true },
               });
               const gatewayData = {
@@ -745,7 +764,7 @@ export const applyRouter = router({
                 ...(gatewayDevice?.deviceKey ? { deviceKey: gatewayDevice.deviceKey } : {}),
               };
               const existing = await ctx.prisma.gateway.findFirst({
-                where: { siteGroupId: input.siteGroupId, canvasNodeId: gwNode.id },
+                 where: { siteId, canvasNodeId: gwNode.id },
                 select: { id: true },
               });
               if (existing) {
@@ -764,7 +783,7 @@ export const applyRouter = router({
                   },
                 });
               } else {
-                await ctx.prisma.gateway.create({ data: { siteGroupId: input.siteGroupId, canvasNodeId: gwNode.id, ...gatewayData } });
+                 await ctx.prisma.gateway.create({ data: { siteId, canvasNodeId: gwNode.id, ...gatewayData } });
                 console.log('[apply.commit] auto-created Gateway', { canvasNodeId: gwNode.id, label: gatewayData.label });
               }
             }
@@ -786,7 +805,7 @@ export const applyRouter = router({
           });
           for (const gwNode of gwNodes) {
             const gwDevice = await ctx.prisma.device.findFirst({
-              where: { siteGroupId: input.siteGroupId, canvasNodeId: gwNode.id },
+               where: { siteId, canvasNodeId: gwNode.id },
               select: { deviceKey: true },
             });
             if (!gwDevice) continue;
@@ -801,7 +820,7 @@ export const applyRouter = router({
               if (!otherManifest || otherManifest.category === 'gateway' || INFRA_CATEGORIES.has(otherManifest.category)) continue;
               await ctx.prisma.device.updateMany({
                 where: {
-                  siteGroupId: input.siteGroupId,
+                   siteId,
                   canvasNodeId: otherNodeId,
                   NOT: { parentDeviceKey: gwDevice.deviceKey },
                 },
@@ -817,7 +836,7 @@ export const applyRouter = router({
       // Mark NodeConfig as active on full success
       if (success) {
         await ctx.prisma.nodeConfig.updateMany({
-          where: { siteGroupId: input.siteGroupId, isActive: true },
+          where: { siteId, isActive: true },
           data: { isActive: false },
         });
         await ctx.prisma.nodeConfig.update({
@@ -829,7 +848,7 @@ export const applyRouter = router({
       // Persist ApplyRun
       await ctx.prisma.applyRun.create({
         data: {
-          siteGroupId: input.siteGroupId,
+          siteId,
           planHash: plan.planHash,
           success,
           opCount: plan.ops.length,
@@ -868,13 +887,14 @@ export const applyRouter = router({
   status: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      const sg = await ctx.prisma.siteGroup.findFirst({
-        where: { id: input.siteGroupId, project: { orgId: ctx.orgId! } },
+      const siteId = input.siteGroupId;
+      const sg = await ctx.prisma.site.findFirst({
+        where: { id: siteId, project: { orgId: ctx.orgId! } },
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
       return ctx.prisma.applyRun.findFirst({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId },
         orderBy: { createdAt: 'desc' },
       });
     }),

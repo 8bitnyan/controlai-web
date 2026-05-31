@@ -28,3 +28,5 @@ export * from './device-types';
 export * from './token-bucket';
 export * from './registration';
 export * from './telemetry';
+export * from './resolved-broker';
+export * from './sse-broker-message';

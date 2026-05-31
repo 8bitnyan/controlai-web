@@ -123,7 +123,7 @@ export function GatewaysClient({ orgId, siteGroupId }: GatewaysClientProps) {
                           <Square className="h-3.5 w-3.5" />
                         </Button>
                       )}
-                      <Link href={`/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/gateways/${gw.id}`}>
+                      <Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/gateways/${gw.id}`}>
                         <Button size="sm" variant="ghost" title="상세 / 보드에 설치">
                           <ExternalLink className="h-3.5 w-3.5" />
                         </Button>

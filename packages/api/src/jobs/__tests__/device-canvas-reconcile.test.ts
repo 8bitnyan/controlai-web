@@ -39,7 +39,7 @@ describe('startDeviceCanvasReconcileJob', () => {
         id: 'sg-1',
         projectId: 'p-1',
         nodes: [{ id: 'n1' }, { id: 'n2' }],
-        siteGroup: { project: { orgId: 'org-1' } },
+        site: { project: { orgId: 'org-1' } },
       },
     ]);
     findManyDeviceMock.mockResolvedValue([{ canvasNodeId: 'n1' }, { canvasNodeId: 'n2' }]);
@@ -56,7 +56,7 @@ describe('startDeviceCanvasReconcileJob', () => {
         id: 'sg-1',
         projectId: 'p-1',
         nodes: [{ id: 'n1' }, { id: 'n2' }],
-        siteGroup: { project: { orgId: 'org-1' } },
+        site: { project: { orgId: 'org-1' } },
       },
     ]);
     findManyDeviceMock.mockResolvedValue([{ canvasNodeId: 'n1' }]);
@@ -83,7 +83,7 @@ describe('startDeviceCanvasReconcileJob', () => {
         id: 'sg-1',
         projectId: 'p-1',
         nodes: [{ id: 'n1' }],
-        siteGroup: { project: { orgId: 'org-1' } },
+        site: { project: { orgId: 'org-1' } },
       },
     ]);
     findManyDeviceMock.mockResolvedValue([{ canvasNodeId: 'n1' }, { canvasNodeId: 'n9' }]);
@@ -110,7 +110,7 @@ describe('startDeviceCanvasReconcileJob', () => {
         id: 'sg-1',
         projectId: 'p-1',
         nodes: [{ id: 'n1' }],
-        siteGroup: { project: { orgId: 'org-1' } },
+        site: { project: { orgId: 'org-1' } },
       },
     ]);
     findManyDeviceMock.mockResolvedValue([{ canvasNodeId: 'n1' }]);

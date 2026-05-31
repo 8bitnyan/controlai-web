@@ -2,6 +2,9 @@
 
 Depends on specs 1, 2, 3 being applied. This is the largest of the four changes.
 
+> **Coordination note (from restructure-site-hierarchy):**
+> After `restructure-site-hierarchy` lands, references to `Site.driverId` / `Site.driverConfig` (and similar `Site.*` broker fields) in this task list refer to the renamed `Broker` Prisma model. Physical column names are unchanged.
+
 ## 1. Shared types + apply ops
 
 - [ ] 1.1 Extend `packages/shared-types/src/apply.ts` adding op types `configureDriver` and `migrateTopicSchema` to `OP_TYPES` enum + Zod discriminated union. ~50 LOC delta.

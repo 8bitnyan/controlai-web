@@ -46,12 +46,14 @@ export const UpdateMemberRoleSchema = z.object({
 export const CreateProjectSchema = z.object({
   orgId: z.string().cuid(),
   instanceId: z.string().cuid(),
+  parentProjectId: z.string().cuid().nullable().optional(),
   name: z.string().min(1).max(128),
 });
 
 export const UpdateProjectSchema = z.object({
   orgId: z.string().cuid(),
   projectId: z.string().cuid(),
+  parentProjectId: z.string().cuid().nullable().optional(),
   name: z.string().min(1).max(128).optional(),
 });
 
@@ -69,13 +71,15 @@ export const ListProjectsSchema = z.object({
 export const CreateSiteGroupSchema = z.object({
   orgId: z.string().cuid(),
   projectId: z.string().cuid(),
+  parentSiteId: z.string().cuid().nullable().optional(),
   name: z.string().min(1).max(128),
 });
 
 export const UpdateSiteGroupSchema = z.object({
   orgId: z.string().cuid(),
   siteGroupId: z.string().cuid(),
-  name: z.string().min(1).max(128),
+  parentSiteId: z.string().cuid().nullable().optional(),
+  name: z.string().min(1).max(128).optional(),
 });
 
 export const DeleteSiteGroupSchema = z.object({
@@ -88,9 +92,14 @@ export const ListSiteGroupsSchema = z.object({
   projectId: z.string().cuid(),
 });
 
-// ─── Site ─────────────────────────────────────────────────────────────────────
+export { CreateSiteGroupSchema as CreateProjectSiteSchema };
+export { UpdateSiteGroupSchema as UpdateProjectSiteSchema };
+export { DeleteSiteGroupSchema as DeleteProjectSiteSchema };
+export { ListSiteGroupsSchema as ListProjectSitesSchema };
 
-export const CreateSiteSchema = z.object({
+// ─── Site (canonical: Broker) ─────────────────────────────────────────────────
+
+export const CreateBrokerSchema = z.object({
   orgId: z.string().cuid(),
   siteGroupId: z.string().cuid(),
   name: z.string().min(1).max(128),
@@ -100,7 +109,7 @@ export const CreateSiteSchema = z.object({
   retentionPeriod: z.enum(['1m', '1h', '1d', '7d', '30d']).optional(),
 });
 
-export const UpdateSiteSchema = z.object({
+export const UpdateBrokerSchema = z.object({
   orgId: z.string().cuid(),
   siteId: z.string().cuid(),
   name: z.string().min(1).max(128).optional(),
@@ -110,15 +119,20 @@ export const UpdateSiteSchema = z.object({
   retentionPeriod: z.enum(['1m', '1h', '1d', '7d', '30d']).optional(),
 });
 
-export const DeleteSiteSchema = z.object({
+export const DeleteBrokerSchema = z.object({
   orgId: z.string().cuid(),
   siteId: z.string().cuid(),
 });
 
-export const ListSitesSchema = z.object({
+export const ListBrokersSchema = z.object({
   orgId: z.string().cuid(),
   siteGroupId: z.string().cuid(),
 });
+
+export { CreateBrokerSchema as CreateSiteSchema };
+export { UpdateBrokerSchema as UpdateSiteSchema };
+export { DeleteBrokerSchema as DeleteSiteSchema };
+export { ListBrokersSchema as ListSitesSchema };
 
 // ─── Instance ─────────────────────────────────────────────────────────────────
 
@@ -168,8 +182,8 @@ export type UpdateOrgInput = z.infer<typeof UpdateOrgSchema>;
 export type InviteMemberInput = z.infer<typeof InviteMemberSchema>;
 export type CreateProjectInput = z.infer<typeof CreateProjectSchema>;
 export type CreateSiteGroupInput = z.infer<typeof CreateSiteGroupSchema>;
-export type CreateSiteInput = z.infer<typeof CreateSiteSchema>;
-export type UpdateSiteInput = z.infer<typeof UpdateSiteSchema>;
+export type CreateSiteInput = z.infer<typeof CreateBrokerSchema>;
+export type UpdateSiteInput = z.infer<typeof UpdateBrokerSchema>;
 export type RegisterInstanceInput = z.infer<typeof RegisterInstanceSchema>;
 export type UpdateInstanceInput = z.infer<typeof UpdateInstanceSchema>;
 export type ListAuditInput = z.infer<typeof ListAuditSchema>;

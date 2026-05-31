@@ -1,23 +1,49 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import { checkServerIdentity as tlsCheckServerIdentity } from 'node:tls';
 import { decode as cborDecode } from 'cbor-x';
+import { descendantsOfPool, getPoolId } from '@controlai-web/api';
 import { prisma } from '@controlai-web/db';
 import { sseFanout } from './sse-fanout';
 import { writeMessage } from './redis-writer';
 
-interface SiteClientState {
+interface PoolClientState {
   client: MqttClient;
   idleTimer: ReturnType<typeof setTimeout> | null;
   reconnectDelay: number;
+  poolDescendants: string[] | null;
 }
 
 const IDLE_TIMEOUT_MS = 60_000;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const LAST_SEEN_THROTTLE_MS = 30_000;
+const INCOMING_UPSERT_THROTTLE_MS = 30_000;
+const PAYLOAD_SNIPPET_MAX_LENGTH = 2048;
+const MODULES_NBIRTH_TOPIC_RE = /^modules\/[^/]+\/NBIRTH\/([^/]+)$/;
 const MODULES_NDATA_TOPIC_RE = /^modules\/[^/]+\/NDATA\/([^/]+)$/;
+const MODULES_NDEATH_TOPIC_RE = /^modules\/[^/]+\/NDEATH\/([^/]+)$/;
 
 const lastSeenWriteByDeviceKey = new Map<string, number>();
+const lastIncomingUpsertByHwid = new Map<string, number>();
+const poolDescendantsCache = new Map<string, string[]>();
+
+function extractHwidFromTopic(topic: string): { hwid: string; msgType: 'NBIRTH' | 'NDATA' | 'NDEATH' } | null {
+  let m = topic.match(MODULES_NBIRTH_TOPIC_RE);
+  if (m) return { hwid: m[1], msgType: 'NBIRTH' };
+  m = topic.match(MODULES_NDATA_TOPIC_RE);
+  if (m) return { hwid: m[1], msgType: 'NDATA' };
+  m = topic.match(MODULES_NDEATH_TOPIC_RE);
+  if (m) return { hwid: m[1], msgType: 'NDEATH' };
+  return null;
+}
+
+async function getDescendantsForPool(poolId: string): Promise<string[]> {
+  const cached = poolDescendantsCache.get(poolId);
+  if (cached) return cached;
+  const descendants = await descendantsOfPool(poolId, prisma);
+  poolDescendantsCache.set(poolId, descendants);
+  return descendants;
+}
 
 const logger = {
   warn: (payload: { event: string; err: unknown }) => {
@@ -25,8 +51,8 @@ const logger = {
   },
 };
 
-/** Map<siteId, SiteClientState> */
-const clients = new Map<string, SiteClientState>();
+/** Map<poolId, PoolClientState> */
+const pools = new Map<string, PoolClientState>();
 
 export interface BrokerConfig {
   url: string; // mqtts://host:port or mqtt://host:port
@@ -44,8 +70,16 @@ export interface BrokerConfig {
  * Ensure an MQTT client exists for the given site.
  * Creates one if not yet present; resets idle timer if it exists.
  */
-export function ensureSiteClient(siteId: string, config: BrokerConfig): void {
-  const existing = clients.get(siteId);
+export async function ensureSiteClient(siteId: string, config: BrokerConfig): Promise<void> {
+  const poolId = await getPoolId(siteId, prisma);
+  if (!poolId) {
+    throw new Error(`Pool not found for site ${siteId}`);
+  }
+  ensureClientForPool(poolId, config);
+}
+
+function ensureClientForPool(poolId: string, config: BrokerConfig): void {
+  const existing = pools.get(poolId);
 
   if (existing) {
     // Reset idle timer — a new subscriber just connected
@@ -56,10 +90,10 @@ export function ensureSiteClient(siteId: string, config: BrokerConfig): void {
     return;
   }
 
-  createClient(siteId, config);
+  createClient(poolId, config);
 }
 
-function createClient(siteId: string, config: BrokerConfig): void {
+function createClient(poolId: string, config: BrokerConfig): void {
   // Validate cert SAN against the SNI hostname we send, not against the TCP host.
   const checkServerIdentity = config.servername
     ? (_host: string, cert: import('node:tls').PeerCertificate) =>
@@ -88,19 +122,25 @@ function createClient(siteId: string, config: BrokerConfig): void {
     ...tlsOptions,
   });
 
-  const state: SiteClientState = { client, idleTimer: null, reconnectDelay: MIN_BACKOFF_MS };
-  clients.set(siteId, state);
+  const state: PoolClientState = {
+    client,
+    idleTimer: null,
+    reconnectDelay: MIN_BACKOFF_MS,
+    poolDescendants: null,
+  };
+  pools.set(poolId, state);
 
   client.on('connect', () => {
     state.reconnectDelay = MIN_BACKOFF_MS;
     client.subscribe('#', { qos: 1 }, (err) => {
       if (err) {
-        console.error(`[mqtt:${siteId}] subscribe error:`, err.message);
+          console.error(`[mqtt:pool=${poolId}] subscribe error:`, err.message);
       }
     });
   });
 
-  client.on('message', (topic, payload) => {
+  client.on('message', async (topic, payload) => {
+    const receivedAt = Date.now();
     let parsed: unknown;
     let parseError: string | undefined;
 
@@ -132,9 +172,9 @@ function createClient(siteId: string, config: BrokerConfig): void {
       }
     }
 
-    const ndataMatch = MODULES_NDATA_TOPIC_RE.exec(topic);
-    if (ndataMatch) {
-      const clientId = ndataMatch[1];
+    const extracted = extractHwidFromTopic(topic);
+    if (extracted?.msgType === 'NDATA') {
+      const clientId = extracted.hwid;
       void prisma.gateway
         .findFirst({
           where: { clientId },
@@ -156,32 +196,93 @@ function createClient(siteId: string, config: BrokerConfig): void {
         .catch((err: unknown) => logger.warn({ event: 'device-lastseen-update-failed', err }));
     }
 
+    if (extracted) {
+      try {
+        const descendants = await getDescendantsForPool(poolId);
+        const existingDevice = await prisma.device.findFirst({
+            where: {
+              realUuid: extracted.hwid,
+              site: {
+                brokers: {
+                  some: {
+                    id: {
+                      in: descendants,
+                    },
+                  },
+                },
+              },
+            },
+            select: { deviceKey: true },
+          });
+        if (existingDevice) return;
+
+        const throttleKey = `${poolId}:${extracted.hwid}`;
+        const lastUpsertTs = lastIncomingUpsertByHwid.get(throttleKey);
+        if (lastUpsertTs !== undefined && receivedAt - lastUpsertTs <= INCOMING_UPSERT_THROTTLE_MS) return;
+
+        let snippet: unknown = parsed;
+        try {
+          const s = JSON.stringify(parsed);
+          if (s && s.length > PAYLOAD_SNIPPET_MAX_LENGTH) {
+            snippet = { _truncated: true, preview: s.slice(0, PAYLOAD_SNIPPET_MAX_LENGTH) };
+          }
+        } catch {
+          snippet = null;
+        }
+
+        const upserted = await prisma.incomingDevice.upsert({
+            where: {
+              rootBrokerId_hwid: {
+                rootBrokerId: poolId,
+                hwid: extracted.hwid,
+              },
+            },
+            update: {
+              lastSeenAt: new Date(),
+              lastTopic: topic,
+               lastPayloadSnippet: snippet as any,
+            },
+            create: {
+              rootBrokerId: poolId,
+              hwid: extracted.hwid,
+              lastTopic: topic,
+               lastPayloadSnippet: snippet as any,
+              status: 'NEW',
+             },
+            select: { id: true },
+           });
+        lastIncomingUpsertByHwid.set(throttleKey, receivedAt);
+        sseFanout.emitIncomingDeviceUpserted(poolId, upserted.id);
+      } catch (err: unknown) {
+        logger.warn({ event: 'incoming-device-upsert-failed', err });
+      }
+    }
+
     const message = JSON.stringify({
-      nodeId: siteId, // broker nodeId mapped to siteId for telemetry overlay
-      siteId,
+      poolId,
       topic,
       payload: parsed,
       timestamp: new Date().toISOString(),
       ...(parseError ? { parseError } : {}),
     });
 
-    sseFanout.emit(siteId, message);
-    void writeMessage(siteId, topic, parsed);
+    sseFanout.emit(poolId, message);
+    void writeMessage(poolId, topic, parsed);
   });
 
   client.on('error', (err) => {
-    console.error(`[mqtt:${siteId}] error:`, err.message);
+    console.error(`[mqtt:pool=${poolId}] error:`, err.message);
   });
 
   client.on('close', () => {
     // Emit retry hint to SSE clients
     const retryMs = state.reconnectDelay;
-    sseFanout.emit(siteId, `retry: ${retryMs}\n`);
+    sseFanout.emit(poolId, `retry: ${retryMs}\n`);
 
     // Exponential backoff reconnect
-    if (sseFanout.subscriberCount(siteId) > 0) {
+    if (sseFanout.subscriberCount(poolId) > 0) {
       setTimeout(() => {
-        if (clients.has(siteId)) {
+        if (pools.has(poolId)) {
           client.reconnect();
         }
       }, state.reconnectDelay);
@@ -194,21 +295,24 @@ function createClient(siteId: string, config: BrokerConfig): void {
  * Called when an SSE client disconnects.
  * Starts a 60s idle timer; if no new subscribers arrive, closes the MQTT client.
  */
-export function onSseClientDisconnected(siteId: string): void {
-  const state = clients.get(siteId);
+export async function onSseClientDisconnected(siteId: string): Promise<void> {
+  const poolId = await getPoolId(siteId, prisma);
+  if (!poolId) return;
+
+  const state = pools.get(poolId);
   if (!state) return;
 
-  if (sseFanout.subscriberCount(siteId) > 0) return;
+  if (sseFanout.subscriberCount(poolId) > 0) return;
 
   if (state.idleTimer) clearTimeout(state.idleTimer);
   state.idleTimer = setTimeout(() => {
-    if (sseFanout.subscriberCount(siteId) === 0) {
+    if (sseFanout.subscriberCount(poolId) === 0) {
       state.client.end(true);
-      clients.delete(siteId);
+      pools.delete(poolId);
     }
   }, IDLE_TIMEOUT_MS);
 }
 
 export function getActiveSiteCount(): number {
-  return clients.size;
+  return pools.size;
 }

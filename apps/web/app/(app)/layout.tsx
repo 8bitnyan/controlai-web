@@ -3,6 +3,18 @@ import { getSession } from '@/lib/auth-server';
 import { prisma } from '@controlai-web/db';
 import { AppShell } from '@/components/layout/app-shell';
 
+let adminBootstrapAttempted = false;
+async function ensureAdminBootstrapped() {
+  if (adminBootstrapAttempted) return;
+  adminBootstrapAttempted = true;
+  try {
+    const { bootstrapAdmin } = await import('@controlai-web/api/lib/bootstrap-admin');
+    await bootstrapAdmin(prisma);
+  } catch (err) {
+    console.error('[layout bootstrapAdmin fallback]', err);
+  }
+}
+
 export default async function AppLayout({
   children,
 }: {
@@ -14,19 +26,20 @@ export default async function AppLayout({
     redirect('/sign-in');
   }
 
+  await ensureAdminBootstrapped();
+
   const memberships = await prisma.organizationMember.findMany({
     where: { userId: session.user.id },
     include: { org: true },
     orderBy: { createdAt: 'asc' },
   });
 
-  const orgs = memberships.map((m) => m.org);
-  const firstOrg = orgs[0];
-
-  // If no org, redirect to setup
-  if (!firstOrg) {
+  if (memberships.length === 0) {
     redirect('/setup');
   }
+
+  const orgs = memberships.map((m) => m.org);
+  const firstOrg = orgs[0]!;
 
   const projects = await prisma.project.findMany({
     where: { orgId: firstOrg.id },
@@ -35,7 +48,12 @@ export default async function AppLayout({
   });
 
   return (
-    <AppShell currentOrg={firstOrg} orgs={orgs} projects={projects}>
+    <AppShell
+      currentOrg={firstOrg}
+      orgs={orgs}
+      projects={projects}
+      isSystemAdmin={firstOrg.isSystemAdmin ?? false}
+    >
       {children}
     </AppShell>
   );

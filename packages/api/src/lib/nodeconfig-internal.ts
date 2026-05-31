@@ -12,11 +12,11 @@ type EdgeShape = { id: string; source: string; target: string };
 
 export async function appendNodeToNodeConfig(
   tx: Prisma.TransactionClient,
-  siteGroupId: string,
+  siteId: string,
   nodeShape: NodeShape,
 ): Promise<void> {
   const active = await tx.nodeConfig.findFirst({
-    where: { siteGroupId, isActive: true },
+    where: { siteId, isActive: true },
     orderBy: { version: 'desc' },
   });
   if (!active) return;

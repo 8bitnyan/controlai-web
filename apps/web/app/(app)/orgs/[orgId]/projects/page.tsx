@@ -46,6 +46,14 @@ export default function ProjectsPage() {
     onSuccess: () => void utils.project.list.invalidate({ orgId }),
   });
 
+  const projectChildrenMap = new Map<string | null, NonNullable<typeof projects>[number][]>();
+  for (const project of projects ?? []) {
+    const key = project.parentProjectId ?? null;
+    const items = projectChildrenMap.get(key) ?? [];
+    items.push(project);
+    projectChildrenMap.set(key, items);
+  }
+
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
     setCreateError(null);
@@ -140,52 +148,59 @@ export default function ProjectsPage() {
           </p>
         </div>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {projects?.map((project) => (
-            <Card key={project.id} className="group relative">
+        <div className="space-y-3">
+          {(projectChildrenMap.get(null) ?? []).map((project) => {
+            const renderNode = (node: NonNullable<typeof projects>[number], depth: number) => (
+              <div key={node.id} style={{ marginLeft: `${Math.min(depth, 3) * 16}px` }} data-testid={`project-node-${node.id}`}>
+                <Card className="group relative">
               <CardHeader>
                 <div className="flex items-start justify-between gap-2">
                   <Link
-                    href={`/orgs/${orgId}/projects/${project.id}`}
+                    href={`/orgs/${orgId}/projects/${node.id}`}
                     className="flex-1"
                   >
                     <CardTitle className="line-clamp-1 text-base hover:underline">
-                      {project.name}
+                      {node.name}
                     </CardTitle>
                   </Link>
                   <DeleteConfirmDialog
-                    resourceName={project.name}
+                    resourceName={node.name}
                     resourceType="project"
                     onConfirm={() =>
-                      deleteProject.mutateAsync({ orgId, projectId: project.id })
+                      deleteProject.mutateAsync({ orgId, projectId: node.id })
                     }
                   />
                 </div>
                 <CardDescription className="flex items-center gap-1.5 text-xs">
                   <Server className="h-3 w-3" />
-                  {project.instance.name}
+                  {node.instance.name}
                   <Badge
                     variant={
-                      project.instance.status === 'HEALTHY'
+                      node.instance.status === 'HEALTHY'
                         ? 'success'
-                        : project.instance.status === 'UNREACHABLE'
+                        : node.instance.status === 'UNREACHABLE'
                           ? 'destructive'
                           : 'secondary'
                     }
                     className="ml-1 text-xs"
                   >
-                    {project.instance.status}
+                    {node.instance.status}
                   </Badge>
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 <p className="text-xs text-muted-foreground">
-                  {project._count.siteGroups} site group
-                  {project._count.siteGroups !== 1 && 's'}
+                  {node._count.sites} site group
+                  {node._count.sites !== 1 && 's'}
                 </p>
               </CardContent>
             </Card>
-          ))}
+                {depth < 3 && (projectChildrenMap.get(node.id) ?? []).map((child) => renderNode(child, depth + 1))}
+              </div>
+            );
+
+            return renderNode(project, 0);
+          })}
         </div>
       )}
     </div>

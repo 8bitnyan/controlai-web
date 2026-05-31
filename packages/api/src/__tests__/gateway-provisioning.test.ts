@@ -50,7 +50,7 @@ describe('gateway provisioning procedures', () => {
       rootCaPemEnc: encryptToken('-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----'),
       clientCertPemEnc: encryptToken('-----BEGIN CERTIFICATE-----\nCLIENT\n-----END CERTIFICATE-----'),
       clientKeyPemEnc: encryptToken('-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----'),
-      siteGroup: { project: { orgId: 'cmorg000000000000000000001' } },
+      site: { project: { orgId: 'cmorg000000000000000000001' } },
     });
 
     const caller = makeCaller(prisma);
@@ -79,7 +79,7 @@ describe('gateway provisioning procedures', () => {
       rootCaPemEnc: '',
       clientCertPemEnc: encryptToken('-----BEGIN CERTIFICATE-----\nCLIENT\n-----END CERTIFICATE-----'),
       clientKeyPemEnc: encryptToken('-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----'),
-      siteGroup: { project: { orgId: 'cmorg000000000000000000001' } },
+      site: { project: { orgId: 'cmorg000000000000000000001' } },
     });
 
     const caller = makeCaller(prisma);
@@ -95,7 +95,7 @@ describe('gateway provisioning procedures', () => {
     const prisma = makeMockPrisma();
     prisma.gateway.findFirst.mockResolvedValue({
       id: 'cmgw000000000000000000001',
-      siteGroup: { project: { orgId: 'cmorg000000000000000000999' } },
+      site: { project: { orgId: 'cmorg000000000000000000999' } },
     });
 
     const caller = makeCaller(prisma);
@@ -111,7 +111,7 @@ describe('gateway provisioning procedures', () => {
     const prisma = makeMockPrisma();
     prisma.gateway.findFirst.mockResolvedValue({
       id: 'cmgw000000000000000000001',
-      siteGroup: { project: { orgId: 'cmorg000000000000000000001' } },
+      site: { project: { orgId: 'cmorg000000000000000000001' } },
     });
     prisma.gateway.update.mockResolvedValue({});
 
@@ -141,7 +141,7 @@ describe('gateway provisioning procedures', () => {
     const prisma = makeMockPrisma();
     prisma.gateway.findFirst.mockResolvedValue({
       id: 'cmgw000000000000000000001',
-      siteGroup: { project: { orgId: 'cmorg000000000000000000001' } },
+      site: { project: { orgId: 'cmorg000000000000000000001' } },
     });
 
     const caller = makeCaller(prisma);

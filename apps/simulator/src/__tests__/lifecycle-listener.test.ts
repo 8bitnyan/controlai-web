@@ -28,7 +28,7 @@ describe('lifecycle listener', () => {
 
   it('snapshots current devices on initial start', async () => {
     findManyMock.mockResolvedValueOnce([
-      { deviceKey: 'd1', siteGroupId: 'sg-1', simulationDesired: true },
+      { deviceKey: 'd1', siteId: 'sg-1', simulationDesired: true },
     ]);
 
     startLifecycleListener({ pollIntervalMs: 5000 });
@@ -40,8 +40,8 @@ describe('lifecycle listener', () => {
 
   it('calls reconcileSiteGroup when simulationDesired flips true to false', async () => {
     findManyMock
-      .mockResolvedValueOnce([{ deviceKey: 'd1', siteGroupId: 'sg-1', simulationDesired: true }])
-      .mockResolvedValueOnce([{ deviceKey: 'd1', siteGroupId: 'sg-1', simulationDesired: false }]);
+      .mockResolvedValueOnce([{ deviceKey: 'd1', siteId: 'sg-1', simulationDesired: true }])
+      .mockResolvedValueOnce([{ deviceKey: 'd1', siteId: 'sg-1', simulationDesired: false }]);
 
     startLifecycleListener({ pollIntervalMs: 5000 });
     await vi.advanceTimersByTimeAsync(5000);
@@ -52,8 +52,8 @@ describe('lifecycle listener', () => {
 
   it('does not call reconcileSiteGroup when simulationDesired remains true', async () => {
     findManyMock
-      .mockResolvedValueOnce([{ deviceKey: 'd1', siteGroupId: 'sg-1', simulationDesired: true }])
-      .mockResolvedValueOnce([{ deviceKey: 'd1', siteGroupId: 'sg-1', simulationDesired: true }]);
+      .mockResolvedValueOnce([{ deviceKey: 'd1', siteId: 'sg-1', simulationDesired: true }])
+      .mockResolvedValueOnce([{ deviceKey: 'd1', siteId: 'sg-1', simulationDesired: true }]);
 
     startLifecycleListener({ pollIntervalMs: 5000 });
     await vi.advanceTimersByTimeAsync(5000);

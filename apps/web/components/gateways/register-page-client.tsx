@@ -128,7 +128,7 @@ export function RegisterPageClient({ gatewayId, orgId, projectId, siteGroupId }:
     await cleanup();
   }, [abort, cleanup, gatewayId, orgId, registrationSessionId]);
 
-  const backHref = useMemo(() => `/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/gateways/${gatewayId}`, [gatewayId, orgId, projectId, siteGroupId]);
+  const backHref = useMemo(() => `/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/gateways/${gatewayId}`, [gatewayId, orgId, projectId, siteGroupId]);
 
   if (supported === false) return <div className="p-6">Web Serial is not available in this browser.</div>;
   if (supported === null || gw.isLoading) return <div className="p-6">로딩 중...</div>;

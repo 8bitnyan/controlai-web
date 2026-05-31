@@ -28,7 +28,7 @@ import { trpc } from '@/lib/trpc/client';
 import { RotateCcw, RotateCw, Trash2, Maximize2, Wifi, WifiOff, Loader2, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { useSiteGroupInbound } from '@/hooks/use-sitegroup-inbound';
+import { useSiteInbound, isBrokerMessage } from '@/hooks/use-site-inbound';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const NODE_TYPES: NodeTypes = { sensor: DeviceNode as any, gateway: DeviceNode as any, broker: DeviceNode as any, ingest: DeviceNode as any, tsdb: DeviceNode as any, timescaledb: DeviceNode as any, monitoring: DeviceNode as any, orphan: OrphanNode as any };
@@ -109,11 +109,24 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     );
   }, [devices]);
 
+  // Reset the canvas store whenever the site (siteGroupId) changes so the previous
+  // site's nodes/edges/dirty state never bleed into a different site's canvas.
+  // Without this, switching from site A (with unsaved edits) to site B would show
+  // site A's canvas indefinitely because the loadConfig effect below is gated by
+  // isDirty.
+  useEffect(() => {
+    loadConfig([], []);
+    // loadConfig is stable from Zustand create(); omit to prevent deep type inference
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [siteGroupId]);
+
   useEffect(() => {
     if (!nodeConfig) return;
     // Guard: never clobber in-progress unsaved edits with a refetched server snapshot
-    // (e.g. tRPC refetchOnWindowFocus, query invalidation). The user's local edits win
-    // until they're saved; the next manual/auto save will reconcile to the server.
+    // (e.g. tRPC refetchOnWindowFocus, query invalidation) FOR THE SAME SITE. The
+    // siteGroupId-keyed reset effect above already cleared dirty state when the
+    // user navigated to a different site, so this guard only fires for legitimate
+    // background refetches on the current site.
     if (useCanvasStore.getState().isDirty) return;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     loadConfig((nodeConfig.nodes as any[]) ?? [], (nodeConfig.edges as any[]) ?? []);
@@ -168,22 +181,24 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
   }, [orgId, siteGroupId, saveMutation]);
 
   // SSE telemetry
-  useSiteGroupInbound({
+  useSiteInbound({
     orgId,
     siteGroupId,
     enabled: true,
     onMessage: (msg) => {
-      if (!msg || typeof msg.clientId !== 'string') return; // skip framing/connected
-      const gatewayNode = nodes.find((n) => n.type === 'gateway' && n.id.startsWith(msg.clientId.replace(/^gw-/, '')));
+      if (!msg || !isBrokerMessage(msg)) return;
+      if (typeof msg.clientId !== 'string') return; // skip framing/connected
+      const gatewayNode = nodes.find((n) => n.type === 'gateway' && n.id.startsWith(msg.clientId!.replace(/^gw-/, '')));
+      const lastMsg = { topic: msg.topic, summary: msg.payloadSummary ?? '', ts: msg.ts ?? Date.now(), source: (msg.source ?? 'sim') as 'sim' | 'board' };
       if (gatewayNode) {
         updateNodeTelemetry(gatewayNode.id, 'ok', 0);
-        updateNodeLastMessage(gatewayNode.id, { topic: msg.topic, summary: msg.payloadSummary, ts: msg.ts, source: msg.source });
+        updateNodeLastMessage(gatewayNode.id, lastMsg);
       }
       for (const reading of msg.readings ?? []) {
         const sensor = nodes.find((n) => n.id === reading.sensorId);
         if (!sensor) continue;
-        updateNodeTelemetry(sensor.id, 'ok', 0, { ts: reading.ts, value: reading.value });
-        updateNodeLastMessage(sensor.id, { topic: msg.topic, summary: msg.payloadSummary, ts: msg.ts, source: msg.source });
+        updateNodeTelemetry(sensor.id, 'ok', 0, { ts: reading.ts ?? Date.now(), value: reading.value });
+        updateNodeLastMessage(sensor.id, lastMsg);
       }
     },
     onStatusChange: setSseStatus,
@@ -266,7 +281,7 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
         data: {
           ...(node.data as Record<string, unknown>),
           onShowSiteDetail: (siteId: string) => {
-            window.location.href = `/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/sites?focusSite=${siteId}`;
+            window.location.href = `/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/brokers?focusSite=${siteId}`;
           },
         },
       }

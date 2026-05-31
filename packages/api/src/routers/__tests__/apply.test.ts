@@ -2,11 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { synthesizePlan } from '../../lib/apply-planner';
 import { executeOp } from '../../lib/apply-executor';
 import { DaemonError, callDaemon } from '../../lib/daemon-client';
+import { applyRouter } from '../apply';
+import { resolveInstanceForOrg } from '../../lib/resolve-instance-for-org';
 
 vi.mock('../../lib/daemon-client', async () => {
   const actual = await vi.importActual<typeof import('../../lib/daemon-client')>('../../lib/daemon-client');
   return { ...actual, callDaemon: vi.fn() };
 });
+
+vi.mock('../../lib/resolve-instance-for-org', () => ({
+  resolveInstanceForOrg: vi.fn(),
+}));
 
 describe('apply §7 ops', () => {
   it('synthesizes setBrokerKind/setRetentionDays/setIngestMode in order', () => {
@@ -43,5 +49,48 @@ describe('apply §7 ops', () => {
       { baseURL: 'http://x', bearerTokenEnc: 'enc' },
     );
     expect(out.result.status).toBe('success');
+  });
+
+  it('preview throws PRECONDITION_FAILED when resolver returns null', async () => {
+    vi.mocked(resolveInstanceForOrg).mockResolvedValueOnce(null as never);
+    const caller = applyRouter.createCaller({
+      prisma: {
+        organizationMember: { findUnique: vi.fn().mockResolvedValue({ userId: 'user1', orgId: 'org1' }) },
+        site: { findFirst: vi.fn().mockResolvedValue({ id: 's1' }) },
+        nodeConfig: { findFirst: vi.fn().mockResolvedValue({ nodes: [], edges: [] }) },
+        broker: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+        device: { findMany: vi.fn().mockResolvedValue([]) },
+      },
+      orgId: 'org1',
+      userId: 'user1',
+      session: { user: { id: 'user1' } },
+    } as never);
+
+    await expect(caller.preview({ orgId: 'ckaaaaaaaaaaaaaaaaaaaaaaa', siteGroupId: 'ckbbbbbbbbbbbbbbbbbbbbbbb' })).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+  });
+
+  it('preview uses admin-fallback instance for daemon call', async () => {
+    vi.mocked(resolveInstanceForOrg).mockResolvedValueOnce({ baseURL: 'https://admin.example.com', bearerTokenEnc: 'enc' } as never);
+    vi.mocked(callDaemon).mockResolvedValueOnce([] as never);
+    const caller = applyRouter.createCaller({
+      prisma: {
+        organizationMember: { findUnique: vi.fn().mockResolvedValue({ userId: 'user1', orgId: 'org1' }) },
+        site: { findFirst: vi.fn().mockResolvedValue({ id: 's1' }) },
+        nodeConfig: { findFirst: vi.fn().mockResolvedValue({ nodes: [], edges: [] }) },
+        broker: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+        device: { findMany: vi.fn().mockResolvedValue([]) },
+      },
+      orgId: 'org1',
+      userId: 'user1',
+      session: { user: { id: 'user1' } },
+    } as never);
+
+    await caller.preview({ orgId: 'ckaaaaaaaaaaaaaaaaaaaaaaa', siteGroupId: 'ckbbbbbbbbbbbbbbbbbbbbbbb' });
+    expect(callDaemon).toHaveBeenCalledWith(
+      expect.objectContaining({ baseURL: 'https://admin.example.com' }),
+      '/v1/tenants',
+    );
   });
 });

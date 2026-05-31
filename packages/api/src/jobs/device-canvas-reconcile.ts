@@ -18,9 +18,9 @@ async function runReconcileTick(): Promise<void> {
   const activeConfigs = await prisma.nodeConfig.findMany({
     where: { isActive: true },
     select: {
-      siteGroupId: true,
+      siteId: true,
       nodes: true,
-      siteGroup: {
+      site: {
         select: {
           project: {
             select: {
@@ -36,7 +36,7 @@ async function runReconcileTick(): Promise<void> {
     const canvasNodeIds = new Set(extractCanvasNodeIds(config.nodes));
     const devices = await prisma.device.findMany({
       where: {
-        siteGroupId: config.siteGroupId,
+        siteId: config.siteId,
         registrationState: { not: 'ORPHANED' },
       },
       select: { canvasNodeId: true },
@@ -48,12 +48,12 @@ async function runReconcileTick(): Promise<void> {
 
     if (canvasMissingDevice.length > 0) {
       await writeAudit(prisma, {
-        orgId: config.siteGroup.project.orgId,
+        orgId: config.site.project.orgId,
         action: 'device.reconcile-mismatch',
-        targetId: config.siteGroupId,
+        targetId: config.siteId,
         targetType: 'siteGroup',
         metadata: {
-          siteGroupId: config.siteGroupId,
+          siteGroupId: config.siteId,
           kind: 'canvas-missing-device',
           count: canvasMissingDevice.length,
           ids: canvasMissingDevice,
@@ -63,12 +63,12 @@ async function runReconcileTick(): Promise<void> {
 
     if (deviceMissingCanvas.length > 0) {
       await writeAudit(prisma, {
-        orgId: config.siteGroup.project.orgId,
+        orgId: config.site.project.orgId,
         action: 'device.reconcile-mismatch',
-        targetId: config.siteGroupId,
+        targetId: config.siteId,
         targetType: 'siteGroup',
         metadata: {
-          siteGroupId: config.siteGroupId,
+          siteGroupId: config.siteId,
           kind: 'device-missing-canvas',
           count: deviceMissingCanvas.length,
           ids: deviceMissingCanvas,

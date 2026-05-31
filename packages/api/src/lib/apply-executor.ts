@@ -12,8 +12,8 @@ const RECONCILER_POLL_TIMEOUT_MS = 30_000;
 export interface ExecuteOpOptions {
   /** Resolved tenantId from a prior createTenant op, if any. */
   tenantId?: string | null;
-  /** Resolved siteId from a prior createSite op, if any. */
-  siteId?: string | null;
+  /** Resolved daemon site id (Broker.controlaiSiteId) from a prior createSite op, if any. */
+  controlaiSiteId?: string | null;
 }
 
 function clampDaemonBody(body: unknown): unknown {
@@ -32,7 +32,7 @@ function resolvePath(
 ): string {
   let resolved = path;
   if (opts.tenantId) resolved = resolved.replace(':tenantId', opts.tenantId);
-  if (opts.siteId) resolved = resolved.replace(':siteId', opts.siteId);
+  if (opts.controlaiSiteId) resolved = resolved.replace(':siteId', opts.controlaiSiteId);
   return resolved;
 }
 
@@ -53,7 +53,7 @@ export async function executeOp(
     });
 
     let tenantId = opts.tenantId;
-    let siteId = opts.siteId;
+    let controlaiSiteId = opts.controlaiSiteId;
 
     if (op.type === 'createTenant') {
       const id = (data?.id ?? data?.ID) as string | undefined;
@@ -61,8 +61,8 @@ export async function executeOp(
     }
     if (op.type === 'createSite') {
       const id = (data?.id ?? data?.ID) as string | undefined;
-      if (typeof id === 'string') siteId = id;
-      if (!siteId) {
+      if (typeof id === 'string') controlaiSiteId = id;
+      if (!controlaiSiteId) {
         console.warn('[apply.executeOp] createSite succeeded but site id missing', {
           opId: op.id,
           path,
@@ -79,7 +79,7 @@ export async function executeOp(
         daemonResponseBody: clampDaemonBody(data),
       },
       tenantId: tenantId ?? undefined,
-      siteId: siteId ?? undefined,
+      siteId: controlaiSiteId ?? undefined,
     };
   } catch (err) {
     if (err instanceof DaemonError) {
@@ -87,7 +87,7 @@ export async function executeOp(
       if (err.statusCode === 409 && (op.type === 'createTenant' || op.type === 'createSite' || op.type === 'setBrokerKind' || op.type === 'setRetentionDays' || op.type === 'setIngestMode')) {
         // Try to parse id from body for downstream ops
         let tenantId = opts.tenantId;
-        let siteId = opts.siteId;
+        let controlaiSiteId = opts.controlaiSiteId;
         try {
           const body = JSON.parse(err.body) as Record<string, unknown>;
           if (op.type === 'createTenant') {
@@ -101,11 +101,11 @@ export async function executeOp(
           }
           if (op.type === 'createSite') {
             const id = (body?.id ?? body?.ID) as string | undefined;
-            if (typeof id === 'string') siteId = id;
+            if (typeof id === 'string') controlaiSiteId = id;
             // Fall back: daemon 409 error format → {"error":"site \"ste_xxx\" already exists..."}
-            if (!siteId && typeof body?.error === 'string') {
+            if (!controlaiSiteId && typeof body?.error === 'string') {
               const m = body.error.match(/"(ste_[A-Za-z0-9_.\-]+)"/);
-              if (m) siteId = m[1];
+              if (m) controlaiSiteId = m[1];
             }
           }
         } catch {
@@ -119,7 +119,7 @@ export async function executeOp(
             daemonResponseBody: err.body.slice(0, 2048),
           },
           tenantId: tenantId ?? undefined,
-          siteId: siteId ?? undefined,
+          siteId: controlaiSiteId ?? undefined,
         };
       }
 

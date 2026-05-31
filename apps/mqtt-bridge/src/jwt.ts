@@ -1,6 +1,7 @@
 import { jwtVerify } from 'jose';
 
 export interface JWTPayload {
+  // JWT 'siteId' claim is preserved wire-compat — see restructure-site-hierarchy design.md Decision 6
   siteId: string;
   userId: string;
   iat: number;

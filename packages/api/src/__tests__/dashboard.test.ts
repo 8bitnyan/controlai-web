@@ -17,7 +17,7 @@ function deriveMetricFromTopic(topic?: string): string {
 
 function makePrisma() {
   return {
-    siteGroup: { findFirst: vi.fn().mockResolvedValue({ id: 'sg-1' }) },
+    site: { findFirst: vi.fn().mockResolvedValue({ id: 'sg-1' }) },
     dashboard: {
       findUnique: vi.fn(),
       update: vi.fn(),
@@ -29,8 +29,8 @@ function makePrisma() {
 }
 
 async function simulateLoad(prisma: ReturnType<typeof makePrisma>, layout: unknown[]) {
-  prisma.dashboard.findUnique.mockResolvedValue({ id: 'db-1', siteGroupId: 'sg-1', layout });
-  const dashboard = await prisma.dashboard.findUnique({ where: { siteGroupId: 'sg-1' } });
+  prisma.dashboard.findUnique.mockResolvedValue({ id: 'db-1', siteId: 'sg-1', layout });
+  const dashboard = await prisma.dashboard.findUnique({ where: { siteId: 'sg-1' } });
   let changed = false;
   const migrated = await Promise.all(
     (dashboard.layout as Array<Record<string, unknown>>).map(async (widget) => {
@@ -38,7 +38,7 @@ async function simulateLoad(prisma: ReturnType<typeof makePrisma>, layout: unkno
       const topic = (widget.binding as { topic?: string }).topic;
       const clientId = parseClientIdFromTopic(topic);
       if (!clientId) return widget;
-      const gw = await prisma.gateway.findFirst({ where: { siteGroupId: 'sg-1', clientId } });
+      const gw = await prisma.gateway.findFirst({ where: { siteId: 'sg-1', clientId } });
       if (!gw?.deviceKey) return widget;
       changed = true;
       const bindingV2 = { deviceKey: gw.deviceKey as string, metric: deriveMetricFromTopic(topic) };
@@ -46,8 +46,8 @@ async function simulateLoad(prisma: ReturnType<typeof makePrisma>, layout: unkno
       return { ...widget, bindingV2 };
     }),
   );
-  if (!changed) return { id: 'db-1', siteGroupId: 'sg-1', layout };
-  prisma.dashboard.update.mockResolvedValue({ id: 'db-1', siteGroupId: 'sg-1', layout: migrated });
+  if (!changed) return { id: 'db-1', siteId: 'sg-1', layout };
+  prisma.dashboard.update.mockResolvedValue({ id: 'db-1', siteId: 'sg-1', layout: migrated });
   return prisma.dashboard.update({ where: { id: 'db-1' }, data: { layout: migrated } });
 }
 
@@ -74,8 +74,8 @@ describe('dashboard binding migration', () => {
   it('new widget with only bindingV2 saves correctly', async () => {
     const prisma = makePrisma();
     const layout = [{ id: 'w2', bindingV2: { deviceKey: 'dev-2', metric: 'value' } }];
-    prisma.dashboard.upsert.mockResolvedValue({ id: 'db-1', siteGroupId: 'sg-1', layout });
-    const res = await prisma.dashboard.upsert({ where: { siteGroupId: 'sg-1' }, create: { layout }, update: { layout } });
+    prisma.dashboard.upsert.mockResolvedValue({ id: 'db-1', siteId: 'sg-1', layout });
+    const res = await prisma.dashboard.upsert({ where: { siteId: 'sg-1' }, create: { layout }, update: { layout } });
     expect((res.layout as Array<{ bindingV2: { deviceKey: string } }>)[0]?.bindingV2.deviceKey).toBe('dev-2');
   });
 

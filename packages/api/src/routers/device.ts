@@ -15,9 +15,11 @@ const listInput = z.object({
 
 export const deviceRouter = router({
   list: orgProcedure.input(listInput).query(async ({ ctx, input }) => {
+    const siteId = input.siteGroupId;
+
     return ctx.prisma.device.findMany({
       where: {
-        siteGroupId: input.siteGroupId,
+        siteId,
         ...(input.registrationState ? { registrationState: input.registrationState } : {}),
         ...(input.deviceTypeId ? { deviceTypeId: input.deviceTypeId } : {}),
         ...(input.parentDeviceKey ? { parentDeviceKey: input.parentDeviceKey } : {}),
@@ -49,7 +51,7 @@ export const deviceRouter = router({
         {
           orgId: ctx.orgId!,
           userId: ctx.userId,
-          siteGroupId: input.siteGroupId,
+          siteId: input.siteGroupId,
           canvasNodeId: input.canvasNodeId,
           deviceTypeId: input.deviceTypeId,
           parentDeviceKey: input.parentDeviceKey,
@@ -126,8 +128,10 @@ export const deviceRouter = router({
   setSiteGroupSimulation: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid(), desired: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
+      const siteId = input.siteGroupId;
+
       const updated = await ctx.prisma.device.updateMany({
-        where: { siteGroupId: input.siteGroupId },
+        where: { siteId },
         data: { simulationDesired: input.desired },
       });
 

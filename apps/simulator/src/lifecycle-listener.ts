@@ -1,6 +1,8 @@
 import { prisma } from '@controlai-web/db';
 import { reconcileSiteGroup } from './manager.js';
 
+// siteGroup token preserved for wire-compat — see openspec/changes/restructure-site-hierarchy/design.md Decision 6
+
 type DeviceSnapshot = Map<string, { siteGroupId: string; simulationDesired: boolean }>;
 
 let listener: ReturnType<typeof setInterval> | null = null;
@@ -10,7 +12,7 @@ async function pollLifecycleChanges(): Promise<void> {
   const devices = await prisma.device.findMany({
     select: {
       deviceKey: true,
-      siteGroupId: true,
+      siteId: true,
       simulationDesired: true,
     },
   });
@@ -19,8 +21,9 @@ async function pollLifecycleChanges(): Promise<void> {
   const affectedSiteGroups = new Set<string>();
 
   for (const device of devices) {
+    const siteGroupId = device.siteId ?? (device as { siteGroupId?: string }).siteGroupId;
     const next = {
-      siteGroupId: device.siteGroupId,
+      siteGroupId,
       simulationDesired: device.simulationDesired,
     };
     nextSnapshot.set(device.deviceKey, next);

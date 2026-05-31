@@ -3,7 +3,7 @@ import { reconcileSiteGroup } from '../manager.js';
 
 export const sitegroupSimulationRoute = new Hono();
 
-sitegroupSimulationRoute.post('/sitegroups/:siteGroupId/simulation', async (c) => {
+const toggleSimulationHandler = async (c: any) => {
   // Accept either Authorization: Bearer <SIMULATOR_API_TOKEN> (preferred,
   // matches the rest of the simulator API), or legacy X-Sim-Token against
   // SIMULATOR_SHARED_TOKEN (kept for back-compat).
@@ -24,11 +24,14 @@ sitegroupSimulationRoute.post('/sitegroups/:siteGroupId/simulation', async (c) =
     return c.json({ ok: false, error: 'Invalid request body' }, 400);
   }
 
-  const siteGroupId = c.req.param('siteGroupId');
+  const siteGroupId = c.req.param('siteGroupId') ?? c.req.param('siteId');
   await reconcileSiteGroup(siteGroupId);
 
   return c.json({
     ok: true,
     action: body.desired ? 'reconciled' : 'halted',
   });
-});
+};
+
+sitegroupSimulationRoute.post('/sitegroups/:siteGroupId/simulation', toggleSimulationHandler);
+sitegroupSimulationRoute.post('/sites/:siteId/simulation', toggleSimulationHandler);

@@ -5,6 +5,8 @@ import { ensureSiteClient, onSseClientDisconnected } from './mqtt-manager';
 import { sseFanout, type SseMessageHandler } from './sse-fanout';
 import { readMessagesAfter } from './redis-writer';
 import { getHealthStatus } from './health';
+import { getPoolId } from '@controlai-web/api';
+import { prisma } from '@controlai-web/db';
 
 const STREAM_JWT_SECRET = process.env.STREAM_JWT_SECRET;
 
@@ -43,10 +45,15 @@ app.get('/sites/:siteId/stream', async (c) => {
     return c.text('Forbidden', 403);
   }
 
+  const poolId = await getPoolId(siteId, prisma);
+  if (!poolId) {
+    return c.text('Broker pool not found', 404);
+  }
+
   // Ensure MQTT client for this site
   const brokerConfig = await getBrokerConfig(siteId);
   if (brokerConfig) {
-    ensureSiteClient(siteId, brokerConfig);
+    await ensureSiteClient(siteId, brokerConfig);
   }
 
   // Last-Event-ID for replay
@@ -64,7 +71,7 @@ app.get('/sites/:siteId/stream', async (c) => {
       // Replay from Redis if Last-Event-ID provided
       if (lastEventId && brokerConfig) {
         // Replay on first topic '#'
-        readMessagesAfter(siteId, '#', lastEventId, 100)
+        readMessagesAfter(poolId, '#', lastEventId, 100)
           .then((msgs) => {
             for (const msg of msgs) {
               send(`id: ${msg.id}\ndata: ${msg.payload}\n\n`);
@@ -83,12 +90,12 @@ app.get('/sites/:siteId/stream', async (c) => {
         }
       };
 
-      sseFanout.subscribe(siteId, handler);
+      sseFanout.subscribe(poolId, handler);
 
       // Cleanup on disconnect
       c.req.raw.signal?.addEventListener('abort', () => {
-        sseFanout.unsubscribe(siteId, handler);
-        onSseClientDisconnected(siteId);
+        sseFanout.unsubscribe(poolId, handler);
+        void onSseClientDisconnected(siteId);
         controller.close();
       });
     },

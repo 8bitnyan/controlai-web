@@ -30,8 +30,8 @@ export function GatewayDetailClient({
     deviceKey: string | null;
     lastProvisionedDeviceSerial: string | null;
   };
-  const provisionHref = `/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/gateways/${gatewayId}/provision`;
-  const registerBaseHref = `/orgs/${orgId}/projects/${projectId}/site-groups/${siteGroupId}/register`;
+  const provisionHref = `/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/gateways/${gatewayId}/provision`;
+  const registerBaseHref = `/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/register`;
   const canRegister = gw.deviceKey !== null;
   const previousSerial = gw.lastProvisionedDeviceSerial;
   const hasPreviousSerial = previousSerial !== null;

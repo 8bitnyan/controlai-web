@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { router, orgProcedure } from '../trpc';
 import { callDaemon } from '../lib/daemon-client';
+import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 
 const UPSTASH_REDIS_URL = process.env.UPSTASH_REDIS_URL;
 const UPSTASH_REDIS_TOKEN = process.env.UPSTASH_REDIS_TOKEN;
@@ -48,7 +49,7 @@ export const telemetryRouter = router({
     .query(async ({ ctx, input }) => {
       // Verify site belongs to org
       const site = await ctx.prisma.site.findFirst({
-        where: { id: input.siteId, siteGroup: { project: { orgId: ctx.orgId! } } },
+        where: { id: input.siteId, project: { orgId: ctx.orgId! } },
       });
       if (!site) throw new TRPCError({ code: 'FORBIDDEN' });
 
@@ -93,23 +94,29 @@ export const telemetryRouter = router({
       }),
     )
     .query(async ({ ctx, input }) => {
-      const site = await ctx.prisma.site.findFirst({
-        where: { id: input.siteId, siteGroup: { project: { orgId: ctx.orgId! } } },
-        include: {
-          siteGroup: { include: { project: { include: { instance: true } } } },
-        },
+      const broker = await ctx.prisma.broker.findFirst({
+        where: { siteId: input.siteId, site: { project: { orgId: ctx.orgId! } } },
       });
-      if (!site) throw new TRPCError({ code: 'FORBIDDEN' });
+      if (!broker) throw new TRPCError({ code: 'FORBIDDEN' });
 
-      if (!site.controlaiTenantId) {
+      if (!broker.controlaiTenantId) {
         // Not provisioned yet — return empty
         return { rows: [] };
       }
 
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message:
+            'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.',
+        });
+      }
+
       try {
         const rows = await callDaemon<unknown[]>(
-          site.siteGroup.project.instance,
-          `/v1/tenants/${site.controlaiTenantId}/tsdb/query`,
+          instance,
+          `/v1/tenants/${broker.controlaiTenantId}/tsdb/query`,
           {
             method: 'POST',
             body: JSON.stringify({

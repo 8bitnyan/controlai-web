@@ -116,7 +116,7 @@ const isOwnerOrAdmin = middleware(async ({ ctx, getRawInput, next }) => {
   if (member.role === 'MEMBER') {
     throw new TRPCError({
       code: 'FORBIDDEN',
-      message: 'This action requires OWNER or ADMIN role',
+      message: '이 기능은 관리자 조직만 접근할 수 있습니다.',
     });
   }
 

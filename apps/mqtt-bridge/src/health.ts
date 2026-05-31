@@ -8,9 +8,9 @@ export interface HealthResponse {
 }
 
 export function getHealthStatus(): HealthResponse {
-  const activeSiteIds = sseFanout.activeSiteIds();
-  const totalSubscribers = activeSiteIds.reduce(
-    (sum, siteId) => sum + sseFanout.subscriberCount(siteId),
+  const activePoolIds = sseFanout.activePoolIds();
+  const totalSubscribers = activePoolIds.reduce<number>(
+    (sum, poolId) => sum + sseFanout.subscriberCount(poolId),
     0,
   );
 
