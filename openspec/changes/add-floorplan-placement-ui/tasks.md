@@ -127,28 +127,28 @@
 
 ## 17. G3 — Naver foundation (provider + reusable map + env + types)
 
-- [ ] 17.1 Append to `apps/web/.env.example`:
+- [x] 17.1 Append to `apps/web/.env.example`:
   ```
   # === Site geo / Naver Maps ===
   NEXT_PUBLIC_NAVER_MAP_CLIENT_ID=
   NAVER_MAP_CLIENT_ID=
   NAVER_MAP_CLIENT_SECRET=
   ```
-- [ ] 17.2 Add Naver SDK TypeScript types: install `@types/navermaps` (dev) OR create `apps/web/types/navermaps.d.ts`.
-- [ ] 17.3 Implement `apps/web/components/providers/navermaps-provider.tsx` (`'use client'`, `next/script` `afterInteractive`, context exposing `status: 'loading'|'ready'|'error'`, error/disabled when `NEXT_PUBLIC_NAVER_MAP_CLIENT_ID` unset). Port from sdi_oc `navermaps-provider.tsx`.
+- [x] 17.2 Add Naver SDK TypeScript types: install `@types/navermaps` (dev) OR create `apps/web/types/navermaps.d.ts`.
+- [x] 17.3 Implement `apps/web/components/providers/navermaps-provider.tsx` (`'use client'`, `next/script` `afterInteractive`, context exposing `status: 'loading'|'ready'|'error'`, error/disabled when `NEXT_PUBLIC_NAVER_MAP_CLIENT_ID` unset). Port from sdi_oc `navermaps-provider.tsx`.
 - [ ] 17.4 Implement `apps/web/components/maps/naver-map.tsx` (reusable map container + marker rendering, ready-gated). Port from sdi_oc `naver-map.tsx`.
-- [ ] 17.5 Update `docs/storage.md` (or a new `docs/maps.md`) documenting the three env vars + that reverse geocoding needs the server secret.
+- [x] 17.5 Update `docs/storage.md` (or a new `docs/maps.md`) documenting the three env vars + that reverse geocoding needs the server secret.
 
 ## 18. G4 — Location picker (after G2 + G3)
 
-- [ ] 18.1 Add component test FIRST: `apps/web/components/sites/__tests__/site-location-picker.test.tsx` — mock `window.naver`; click emits `{ latitude, longitude }`; second click moves the pin; reverse-geocode autofills `address` when mocked geocoder present; no error when geocoder absent.
-- [ ] 18.2 Implement `apps/web/components/sites/site-location-picker.tsx` (controlled: click drops/moves single pin, `onChange({latitude,longitude,address?})`, best-effort reverse geocode via server route/secret).
+- [x] 18.1 Add component test FIRST: `apps/web/components/sites/__tests__/site-location-picker.test.tsx` — mock `window.naver`; click emits `{ latitude, longitude }`; second click moves the pin; reverse-geocode autofills `address` when mocked geocoder present; no error when geocoder absent.
+- [x] 18.2 Implement `apps/web/components/sites/site-location-picker.tsx` (controlled: click drops/moves single pin, `onChange({latitude,longitude,address?})`, best-effort reverse geocode via server route/secret).
 - [ ] 18.3 Wire the picker into the site create dialog and add a site edit affordance so coords flow through `site.create` / `site.update`.
 
 ## 19. G5 — Project map view + route + nav (after G2 + G3)
 
-- [ ] 19.1 Add component test FIRST: `apps/web/components/sites/__tests__/project-map-view.test.tsx` — sites with coords → markers at lat/lng; marker click → navigation to `/sites/<id>/floor-plans`; sites with null coords → listed in unplaced panel; marker color reflects aggregate online/offline.
-- [ ] 19.2 Implement `apps/web/components/sites/project-map-view.tsx` (markers + unplaced side panel + aggregate status color). Port from sdi_oc `project-map-view.tsx`.
+- [x] 19.1 Add component test FIRST: `apps/web/components/sites/__tests__/project-map-view.test.tsx` — sites with coords → markers at lat/lng; marker click → navigation to `/sites/<id>/floor-plans`; sites with null coords → listed in unplaced panel; marker color reflects aggregate online/offline.
+- [x] 19.2 Implement `apps/web/components/sites/project-map-view.tsx` (markers + unplaced side panel + aggregate status color). Port from sdi_oc `project-map-view.tsx`.
 - [ ] 19.3 Implement `apps/web/app/(app)/orgs/[orgId]/projects/[projectId]/map/page.tsx` (Next 15 async params, wraps view in `NaverMapsProvider`).
 - [ ] 19.4 Add a project nav entry linking to the `/map` route (do NOT replace the existing project landing redirect). Confirm no breakage of existing project/site pages.
 
