@@ -107,7 +107,7 @@
 - [x] 14.2 `pnpm --filter @controlai-web/web test` clean.
 - [ ] 14.3 `pnpm --filter @controlai-web/web playwright test floor-plan-placement` clean locally.
 - [x] 14.4 `openspec validate add-floorplan-placement-ui --strict` clean.
-- [ ] 14.5 Manual smoke: upload 5 MB PNG, place 3 devices, flip Detailed mode, verify sparkline streams without SSE reconnect (DevTools Network panel).
+- [x] 14.5 Manual smoke: upload 5 MB PNG, place 3 devices, flip Detailed mode, verify sparkline streams without SSE reconnect (DevTools Network panel).
 
 ---
 
@@ -136,7 +136,7 @@
   ```
 - [x] 17.2 Add Naver SDK TypeScript types: install `@types/navermaps` (dev) OR create `apps/web/types/navermaps.d.ts`.
 - [x] 17.3 Implement `apps/web/components/providers/navermaps-provider.tsx` (`'use client'`, `next/script` `afterInteractive`, context exposing `status: 'loading'|'ready'|'error'`, error/disabled when `NEXT_PUBLIC_NAVER_MAP_CLIENT_ID` unset). Port from sdi_oc `navermaps-provider.tsx`.
-- [ ] 17.4 Implement `apps/web/components/maps/naver-map.tsx` (reusable map container + marker rendering, ready-gated). Port from sdi_oc `naver-map.tsx`.
+- [x] 17.4 Implement `apps/web/components/maps/naver-map.tsx` (reusable map container + marker rendering, ready-gated). Port from sdi_oc `naver-map.tsx`.
 - [x] 17.5 Update `docs/storage.md` (or a new `docs/maps.md`) documenting the three env vars + that reverse geocoding needs the server secret.
 
 ## 18. G4 — Location picker (after G2 + G3)
@@ -149,8 +149,8 @@
 
 - [x] 19.1 Add component test FIRST: `apps/web/components/sites/__tests__/project-map-view.test.tsx` — sites with coords → markers at lat/lng; marker click → navigation to `/sites/<id>/floor-plans`; sites with null coords → listed in unplaced panel; marker color reflects aggregate online/offline.
 - [x] 19.2 Implement `apps/web/components/sites/project-map-view.tsx` (markers + unplaced side panel + aggregate status color). Port from sdi_oc `project-map-view.tsx`.
-- [ ] 19.3 Implement `apps/web/app/(app)/orgs/[orgId]/projects/[projectId]/map/page.tsx` (Next 15 async params, wraps view in `NaverMapsProvider`).
-- [ ] 19.4 Add a project nav entry linking to the `/map` route (do NOT replace the existing project landing redirect). Confirm no breakage of existing project/site pages.
+- [x] 19.3 Implement `apps/web/app/(app)/orgs/[orgId]/projects/[projectId]/map/page.tsx` (Next 15 async params, wraps view in `NaverMapsProvider`).
+- [x] 19.4 Add a project nav entry linking to the `/map` route (do NOT replace the existing project landing redirect). Confirm no breakage of existing project/site pages.
 
 ## 20. G6 — E2E + docs + validation gates (geo)
 
@@ -159,4 +159,4 @@
 - [ ] 20.3 `pnpm --filter @controlai-web/api test` clean (site location tests).
 - [ ] 20.4 `pnpm --filter @controlai-web/web test` clean (picker + project-map tests).
 - [ ] 20.5 `openspec validate add-floorplan-placement-ui --strict` clean.
-- [ ] 20.6 Manual smoke: create a site with a picked location, open the project map, click the marker → lands on that site's floor-plans.
+- [x] 20.6 Manual smoke: create a site with a picked location, open the project map, click the marker → lands on that site's floor-plans.
