@@ -68,11 +68,20 @@ export const ListProjectsSchema = z.object({
 
 // ─── SiteGroup ────────────────────────────────────────────────────────────────
 
+// ─── Geo location fields (shared by create + update) ──────────────────────────
+
+const GeoLocationFields = {
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+  address: z.string().max(512).nullable().optional(),
+};
+
 export const CreateSiteGroupSchema = z.object({
   orgId: z.string().cuid(),
   projectId: z.string().cuid(),
   parentSiteId: z.string().cuid().nullable().optional(),
   name: z.string().min(1).max(128),
+  ...GeoLocationFields,
 });
 
 export const UpdateSiteGroupSchema = z.object({
@@ -80,6 +89,7 @@ export const UpdateSiteGroupSchema = z.object({
   siteGroupId: z.string().cuid(),
   parentSiteId: z.string().cuid().nullable().optional(),
   name: z.string().min(1).max(128).optional(),
+  ...GeoLocationFields,
 });
 
 export const DeleteSiteGroupSchema = z.object({

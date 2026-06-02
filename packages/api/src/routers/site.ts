@@ -46,7 +46,14 @@ export const siteRouter = router({
         }
 
         const newSite = await tx.site.create({
-          data: { projectId: input.projectId, parentSiteId: input.parentSiteId ?? null, name: input.name },
+          data: {
+            projectId: input.projectId,
+            parentSiteId: input.parentSiteId ?? null,
+            name: input.name,
+            latitude: input.latitude ?? null,
+            longitude: input.longitude ?? null,
+            address: input.address ?? null,
+          },
         });
 
         if (!input.parentSiteId) {
@@ -90,7 +97,7 @@ export const siteRouter = router({
   update: ownerAdminProcedure
     .input(UpdateProjectSiteSchema)
     .mutation(async ({ ctx, input }) => {
-      const { siteGroupId: id, name, parentSiteId } = input;
+      const { siteGroupId: id, name, parentSiteId, latitude, longitude, address } = input;
 
       const site = await ctx.prisma.site.findUnique({
         where: { id },
@@ -126,9 +133,19 @@ export const siteRouter = router({
       }
 
       try {
+        const geoData = {
+          ...(latitude !== undefined ? { latitude } : {}),
+          ...(longitude !== undefined ? { longitude } : {}),
+          ...(address !== undefined ? { address } : {}),
+        };
+
         const updated = await ctx.prisma.site.update({
           where: { id },
-          data: { name, ...(parentSiteId !== undefined ? { parentSiteId } : {}) },
+          data: {
+            name,
+            ...(parentSiteId !== undefined ? { parentSiteId } : {}),
+            ...geoData,
+          },
         });
 
         return { ...updated, siteGroupId: updated.id };

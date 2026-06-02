@@ -25,8 +25,13 @@ const UpsertInput = z.object({
 
 const DeleteInput = z.object({
   orgId: z.string().cuid(),
-  placementId: z.string().cuid(),
-});
+  placementId: z.string().cuid().optional(),
+  floorPlanId: z.string().cuid().optional(),
+  deviceKey: z.string().min(1).optional(),
+}).refine(
+  (d) => d.placementId !== undefined || (d.floorPlanId !== undefined && d.deviceKey !== undefined),
+  { message: 'Provide placementId, or both floorPlanId and deviceKey' },
+);
 
 async function assertFloorPlanInOrg(ctx: { prisma: any; orgId: string | null }, floorPlanId: string) {
   const floorPlan = await ctx.prisma.floorPlan.findFirst({
@@ -86,13 +91,26 @@ export const devicePlacementRouter = router({
   }),
 
   delete: orgProcedure.input(DeleteInput).mutation(async ({ ctx, input }) => {
-    const placement = await ctx.prisma.devicePlacement.findFirst({
-      where: { id: input.placementId, floorPlan: { site: { project: { orgId: ctx.orgId! } } } },
-      select: { id: true },
-    });
-    if (!placement) throw new TRPCError({ code: 'FORBIDDEN' });
+    if (input.placementId) {
+      // Delete by primary key
+      const placement = await ctx.prisma.devicePlacement.findFirst({
+        where: { id: input.placementId, floorPlan: { site: { project: { orgId: ctx.orgId! } } } },
+        select: { id: true },
+      });
+      if (!placement) throw new TRPCError({ code: 'FORBIDDEN' });
 
-    await ctx.prisma.devicePlacement.delete({ where: { id: input.placementId } });
+      await ctx.prisma.devicePlacement.delete({ where: { id: input.placementId } });
+    } else {
+      // Delete by (floorPlanId, deviceKey) — used by the floor-plan editor Delete-key handler
+      const floorPlanId = input.floorPlanId!;
+      const deviceKey = input.deviceKey!;
+
+      await assertFloorPlanInOrg(ctx, floorPlanId);
+
+      await ctx.prisma.devicePlacement.deleteMany({
+        where: { floorPlanId, deviceKey },
+      });
+    }
     return { success: true };
   }),
 });

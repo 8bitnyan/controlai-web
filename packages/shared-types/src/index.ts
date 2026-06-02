@@ -30,3 +30,4 @@ export * from './registration';
 export * from './telemetry';
 export * from './resolved-broker';
 export * from './sse-broker-message';
+export * from './floor-plan';
