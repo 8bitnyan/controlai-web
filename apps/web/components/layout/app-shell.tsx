@@ -11,6 +11,8 @@ import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 import { trpc } from '@/lib/trpc/client';
+import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
+import { SiteLocationPicker, type LocationValue } from '@/components/sites/site-location-picker';
 import {
   Building2,
   LayoutDashboard,
@@ -23,6 +25,7 @@ import {
   Loader2,
   ChevronRight,
   ShieldCheck,
+  Map,
 } from 'lucide-react';
 
 interface OrgInfo {
@@ -59,6 +62,7 @@ export function AppShell({
   const [siteName, setSiteName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [parentSiteId, setParentSiteId] = useState<string>('root');
+  const [siteLocation, setSiteLocation] = useState<LocationValue | null>(null);
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [expandedSites, setExpandedSites] = useState<Record<string, boolean>>({});
   const orgId = params.orgId ?? currentOrg?.id;
@@ -81,6 +85,7 @@ export function AppShell({
       await utils.site.list.invalidate({ orgId, projectId });
       setCreateOpen(false);
       setSiteName('');
+      setSiteLocation(null);
       router.push(`/orgs/${orgId}/projects/${projectId}/sites/${createdSite.id}`);
     },
   });
@@ -146,7 +151,15 @@ export function AppShell({
     if (!orgId || !projectId) return;
     setCreateError(null);
     try {
-      await createSite.mutateAsync({ orgId, projectId, name: siteName, parentSiteId: parentSiteId === 'root' ? undefined : parentSiteId });
+      await createSite.mutateAsync({
+        orgId,
+        projectId,
+        name: siteName,
+        parentSiteId: parentSiteId === 'root' ? undefined : parentSiteId,
+        latitude: siteLocation?.latitude ?? undefined,
+        longitude: siteLocation?.longitude ?? undefined,
+        address: siteLocation?.address ?? undefined,
+      });
       } catch (err) {
       setCreateError(err instanceof Error ? err.message : '현장 생성에 실패했습니다');
     }
@@ -226,6 +239,21 @@ export function AppShell({
                     };
                     return renderSiteNode(site, 0);
                   })}
+                  {/* Project-level map link */}
+                  {orgId && projectId && (
+                    <Link
+                      href={`/orgs/${orgId}/projects/${projectId}/map`}
+                      className={cn(
+                        'flex items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors',
+                        pathname.startsWith(`/orgs/${orgId}/projects/${projectId}/map`)
+                          ? 'bg-accent text-accent-foreground'
+                          : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                      )}
+                    >
+                      <Map className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
+                      <span className="truncate">Site Map</span>
+                    </Link>
+                  )}
                   <div className="pt-2">
                     <Button className="w-full" onClick={() => setCreateOpen(true)}>
                       <Plus className="mr-2 h-4 w-4" />+ 새 현장
@@ -291,8 +319,18 @@ export function AppShell({
               )}
             </nav>
 
-            <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-              <DialogContent>
+            <Dialog
+              open={createOpen}
+              onOpenChange={(open) => {
+                setCreateOpen(open);
+                if (!open) {
+                  setSiteName('');
+                  setSiteLocation(null);
+                  setCreateError(null);
+                }
+              }}
+            >
+              <DialogContent className="max-w-lg">
                 <DialogHeader>
                   <DialogTitle className="font-semibold">새 현장 만들기</DialogTitle>
                 </DialogHeader>
@@ -325,6 +363,25 @@ export function AppShell({
                         <option key={site.id} value={site.id}>{site.name}</option>
                       ))}
                     </select>
+                  </div>
+                  {/* Location picker — degrades gracefully when Naver Maps key is not set */}
+                  <div className="space-y-2">
+                    <Label>위치 (선택사항)</Label>
+                    <p className="text-xs text-muted-foreground">
+                      지도를 클릭해 현장 위치를 설정하세요.
+                    </p>
+                    <NaverMapsProvider>
+                      <SiteLocationPicker
+                        value={siteLocation}
+                        onChange={setSiteLocation}
+                        className="h-48"
+                      />
+                    </NaverMapsProvider>
+                    {siteLocation?.address && (
+                      <p className="text-xs text-muted-foreground truncate">
+                        {siteLocation.address}
+                      </p>
+                    )}
                   </div>
                   <DialogFooter>
                     <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>

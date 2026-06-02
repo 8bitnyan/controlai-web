@@ -115,15 +115,15 @@
 
 ## 15. G1 — Schema migration (sequential; everything depends on it)
 
-- [ ] 15.1 Add `latitude Float?`, `longitude Float?`, `address String?` to model `Site` in `packages/db/prisma/schema.prisma` (keep the `@@map("SiteGroup")`).
+- [x] 15.1 Add `latitude Float?`, `longitude Float?`, `address String?` to model `Site` in `packages/db/prisma/schema.prisma` (keep the `@@map("SiteGroup")`).
 - [ ] 15.2 Create the Prisma migration (e.g. `add-site-geo-location`) and run `prisma generate`.
 - [ ] 15.3 Confirm `pnpm --filter @controlai-web/db build`/typecheck passes and the generated client exposes the new fields.
 
 ## 16. G2 — Shared-types + site tRPC + tests
 
 - [ ] 16.1 Add unit tests FIRST in `packages/api/src/routers/__tests__/site.test.ts` (or extend existing): `create` persists location; `update` persists location; `latitude=100` → `BAD_REQUEST`; `longitude=200` → `BAD_REQUEST`; non-owner/admin → `FORBIDDEN`; `list` returns the new fields.
-- [ ] 16.2 Extend `CreateSiteGroupSchema` + `UpdateSiteGroupSchema` in `packages/shared-types/src/validation.ts` with optional `latitude: z.number().min(-90).max(90).nullable().optional()`, `longitude: z.number().min(-180).max(180).nullable().optional()`, `address: z.string().max(512).nullable().optional()`.
-- [ ] 16.3 Persist the fields in `site.create` and `site.update` (`packages/api/src/routers/site.ts`); ensure `site.list` select includes them. Confirm tests from 16.1 green.
+- [x] 16.2 Extend `CreateSiteGroupSchema` + `UpdateSiteGroupSchema` in `packages/shared-types/src/validation.ts` with optional `latitude: z.number().min(-90).max(90).nullable().optional()`, `longitude: z.number().min(-180).max(180).nullable().optional()`, `address: z.string().max(512).nullable().optional()`.
+- [x] 16.3 Persist the fields in `site.create` and `site.update` (`packages/api/src/routers/site.ts`); ensure `site.list` select includes them. Confirm tests from 16.1 green.
 
 ## 17. G3 — Naver foundation (provider + reusable map + env + types)
 
