@@ -11,6 +11,13 @@ import {
   publicUrlFor,
 } from '../lib/storage/s3';
 import { orgProcedure, router } from '../trpc';
+import {
+  generatePresignedUploadUrl,
+  headObject,
+  getPublicUrl,
+  FLOOR_PLAN_MAX_BYTES,
+} from '../lib/storage/s3';
+import { validateObjectKeyPrefix } from '@controlai-web/shared-types';
 
 const FloorPlanKindSchema = z.enum(['PLAN', 'SECTION', 'ELEVATION', 'OTHER']);
 
@@ -38,42 +45,51 @@ const floorPlanUpdateInput = z.object({
   realWorldScale: z.number().positive().optional(),
 });
 
+/** Verify that the site belongs to the caller's org. Returns the site. */
+async function assertSiteInOrg(ctx: { prisma: any; orgId: string | null }, siteId: string) {
+  const siteRepo = ((ctx.prisma as any).site ?? (ctx.prisma as any).siteGroup);
+  const site = await siteRepo.findUnique({
+    where: { id: siteId },
+    include: { project: true },
+  });
+  if (!site || site.project.orgId !== ctx.orgId!) {
+    throw new TRPCError({ code: 'FORBIDDEN' });
+  }
+  return site as { id: string; project: { orgId: string } };
+}
+
 export const floorPlanRouter = router({
   list: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
-        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
-      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findMany: Function } }).floorPlan;
-
-      const site = await siteRepo?.findUnique({
-        where: { id: input.siteId },
-        include: { project: true },
-      });
-      if (!site || site.project.orgId !== ctx.orgId!) {
-        throw new TRPCError({ code: 'FORBIDDEN' });
-      }
-
+      await assertSiteInOrg(ctx, input.siteId);
+      const floorPlanRepo = (ctx.prisma as any).floorPlan;
       return floorPlanRepo.findMany({
         where: { siteId: input.siteId },
+        include: { _count: { select: { placements: true } } },
         orderBy: { createdAt: 'asc' },
       });
+    }),
+
+  get: orgProcedure
+    .input(z.object({ orgId: z.string().cuid(), floorPlanId: z.string().cuid() }))
+    .query(async ({ ctx, input }) => {
+      const floorPlanRepo = (ctx.prisma as any).floorPlan;
+      const floorPlan = await floorPlanRepo.findUnique({
+        where: { id: input.floorPlanId },
+        include: { site: { include: { project: true } } },
+      });
+      if (!floorPlan || floorPlan.site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+      return floorPlan;
     }),
 
   create: orgProcedure
     .input(floorPlanCreateInput)
     .mutation(async ({ ctx, input }) => {
-      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
-        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
-      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { create: Function } }).floorPlan;
-
-      const site = await siteRepo?.findUnique({
-        where: { id: input.siteId },
-        include: { project: true },
-      });
-      if (!site || site.project.orgId !== ctx.orgId!) {
-        throw new TRPCError({ code: 'FORBIDDEN' });
-      }
+      await assertSiteInOrg(ctx, input.siteId);
+      const floorPlanRepo = (ctx.prisma as any).floorPlan;
 
       return floorPlanRepo.create({
         data: {
@@ -92,7 +108,7 @@ export const floorPlanRouter = router({
   update: orgProcedure
     .input(floorPlanUpdateInput)
     .mutation(async ({ ctx, input }) => {
-      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; update: Function } }).floorPlan;
+      const floorPlanRepo = (ctx.prisma as any).floorPlan;
 
       const floorPlan = await floorPlanRepo.findUnique({
         where: { id: input.floorPlanId },
@@ -112,7 +128,7 @@ export const floorPlanRouter = router({
   delete: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), floorPlanId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
-      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; delete: Function } }).floorPlan;
+      const floorPlanRepo = (ctx.prisma as any).floorPlan;
 
       const floorPlan = await floorPlanRepo.findUnique({
         where: { id: input.floorPlanId },

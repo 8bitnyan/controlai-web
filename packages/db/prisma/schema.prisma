@@ -219,6 +219,9 @@ model Site {
   parentSiteId    String?
   name            String
   topicSchemaMode String   @default("legacy") // 'legacy' | 'dual' | 'new'
+  latitude        Float?   // Geographic latitude in decimal degrees [-90, 90]
+  longitude       Float?   // Geographic longitude in decimal degrees [-180, 180]
+  address         String?  // Human-readable address (reverse-geocoded or manually entered)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

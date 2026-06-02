@@ -4,6 +4,7 @@ import { prisma } from '@controlai-web/db';
 import { Breadcrumb } from '@/components/layout/breadcrumb';
 import { SiteLastVisitedTracker } from '@/components/layout/site-last-visited-tracker';
 import { SiteTabClient } from './site-tab-client';
+import { SiteLocationButton } from './site-location-button';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -54,7 +55,18 @@ export default async function SiteGroupLayout({ children, params }: LayoutProps)
             { label: site.name },
           ]}
         />
-        <h1 className="mt-1 text-xl font-bold">{site.name}</h1>
+        <div className="mt-1 flex items-center gap-2">
+          <h1 className="text-xl font-bold">{site.name}</h1>
+          <SiteLocationButton
+            orgId={orgId}
+            siteId={siteId}
+            initialLocation={{
+              latitude: (site as any).latitude ?? null,
+              longitude: (site as any).longitude ?? null,
+              address: (site as any).address ?? null,
+            }}
+          />
+        </div>
 
         {/* Tab row */}
         <nav className="flex gap-0 mt-3 -mb-px" aria-label="Site group sections">

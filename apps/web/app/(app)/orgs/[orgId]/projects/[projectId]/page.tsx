@@ -8,6 +8,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Loader2, MapPin, Plus } from 'lucide-react';
+import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
+import { SiteLocationPicker, type LocationValue } from '@/components/sites/site-location-picker';
 
 export default function ProjectDetailPage() {
   const { orgId, projectId } = useParams<{ orgId: string; projectId: string }>();
@@ -15,6 +17,7 @@ export default function ProjectDetailPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [siteName, setSiteName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
+  const [siteLocation, setSiteLocation] = useState<LocationValue | null>(null);
 
   const { data: sites, isLoading } = trpc.site.list.useQuery({ orgId, projectId });
   const utils = trpc.useUtils();
@@ -29,6 +32,7 @@ export default function ProjectDetailPage() {
       await utils.site.list.invalidate({ orgId, projectId });
       setCreateOpen(false);
       setSiteName('');
+      setSiteLocation(null);
       router.replace(`/orgs/${orgId}/projects/${projectId}/sites/${createdSite.id}`);
     },
   });
@@ -49,7 +53,14 @@ export default function ProjectDetailPage() {
     e.preventDefault();
     setCreateError(null);
     try {
-      await createSite.mutateAsync({ orgId, projectId, name: siteName });
+      await createSite.mutateAsync({
+        orgId,
+        projectId,
+        name: siteName,
+        latitude: siteLocation?.latitude ?? undefined,
+        longitude: siteLocation?.longitude ?? undefined,
+        address: siteLocation?.address ?? undefined,
+      });
     } catch (err) {
       setCreateError(err instanceof Error ? err.message : '현장 생성에 실패했습니다');
     }
@@ -70,8 +81,14 @@ export default function ProjectDetailPage() {
           </Button>
         </div>
 
-        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-          <DialogContent>
+        <Dialog
+          open={createOpen}
+          onOpenChange={(open) => {
+            setCreateOpen(open);
+            if (!open) { setSiteName(''); setSiteLocation(null); setCreateError(null); }
+          }}
+        >
+          <DialogContent className="max-w-lg">
             <DialogHeader>
               <DialogTitle className="font-semibold">새 현장 만들기</DialogTitle>
             </DialogHeader>
@@ -90,6 +107,19 @@ export default function ProjectDetailPage() {
                   onChange={(e) => setSiteName(e.target.value)}
                   placeholder="Factory A"
                 />
+              </div>
+              <div className="space-y-2">
+                <Label>위치 (선택사항)</Label>
+                <p className="text-xs text-muted-foreground">
+                  지도를 클릭해 현장 위치를 설정하세요.
+                </p>
+                <NaverMapsProvider>
+                  <SiteLocationPicker
+                    value={siteLocation}
+                    onChange={setSiteLocation}
+                    className="h-48"
+                  />
+                </NaverMapsProvider>
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => setCreateOpen(false)}>
