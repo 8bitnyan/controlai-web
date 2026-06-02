@@ -2,17 +2,48 @@
 import { useEffect, useMemo, useState } from 'react';
 import React from 'react';
 import * as Icons from 'lucide-react';
-import { listDeviceTypes, LEGACY_TYPE_MAP } from '@controlai-web/shared-types';
+import { listDeviceTypes } from '@controlai-web/shared-types';
 import { Input } from '@/components/ui/input';
 import { useCanvasContext } from './canvas-context';
+import { trpc } from '@/lib/trpc/client';
 
 const tabs = ['sensor', 'gateway', 'broker', 'ingest', 'tsdb', 'monitoring'] as const;
 
 export function NodePalette() {
   const { orgId } = useCanvasContext();
+  const trpcUtils = trpc.useUtils();
+  trpc.stream.deviceTypeOnChanged.useSubscription(undefined, {
+    onData: () => {
+      void trpcUtils.deviceType.list.invalidate();
+      void trpcUtils.deviceType.get.invalidate();
+      void trpcUtils.deviceType.allKnownTags.invalidate();
+    },
+  });
   const [search, setSearch] = useState('');
   const [active, setActive] = useState<(typeof tabs)[number]>('sensor');
-  const all = listDeviceTypes();
+  const builtin = listDeviceTypes();
+  const dbList = trpc.deviceType.list.useQuery({ take: 100, skip: 0 });
+  const all = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof listDeviceTypes>[number]>();
+    for (const m of builtin) map.set(m.id, m);
+    const dbItems = (Array.isArray(dbList.data) ? dbList.data : (dbList.data as any)?.items ?? []) as Array<any>;
+    for (const row of dbItems) {
+      if (map.has(row.id)) continue;
+      // Surface DB-only admin types as palette entries with a minimal manifest shape.
+      map.set(row.id, {
+        id: row.id,
+        displayName: row.displayName,
+        manufacturer: row.manufacturer ?? '',
+        model: row.model ?? '',
+        category: String(row.category).toLowerCase() as any,
+        firmwareTypeIds: [],
+        ports: [],
+        visual: { iconRef: 'Box', accentColor: '#6366f1' },
+        constraints: { minIntervalMs: 100 },
+      } as any);
+    }
+    return Array.from(map.values());
+  }, [builtin, dbList.data]);
   const key = `controlai:palette:recent:${orgId}`;
   // Read localStorage in useEffect only to avoid SSR/CSR hydration mismatch.
   const [recent, setRecent] = useState<string[]>([]);
@@ -29,9 +60,8 @@ export function NodePalette() {
     const source = q ? all : all.filter((m) => m.category === active);
     return source.filter((m) => !q || `${m.displayName} ${m.manufacturer ?? ''} ${m.model ?? ''} ${(m.firmwareTypeIds ?? []).join(' ')}`.toLowerCase().includes(q));
   }, [all, active, search]);
-  function onDragStart(event: React.DragEvent, deviceTypeId: string, category: string) {
+  function onDragStart(event: React.DragEvent, deviceTypeId: string) {
     event.dataTransfer.setData('application/reactflow-devicetypeid', deviceTypeId);
-    if (category in LEGACY_TYPE_MAP) event.dataTransfer.setData('application/reactflow-nodetype', category);
     event.dataTransfer.effectAllowed = 'move';
     if (orgId) {
       const next = [deviceTypeId, ...recent.filter((r) => r !== deviceTypeId)].slice(0, 8);
@@ -54,7 +84,7 @@ export function NodePalette() {
         <div
           key={item.id}
           draggable
-          onDragStart={(e) => onDragStart(e, item.id, item.category)}
+           onDragStart={(e) => onDragStart(e, item.id)}
           className="flex cursor-grab items-start gap-2 rounded-md border-2 bg-white p-2 shadow-sm active:cursor-grabbing hover:bg-muted/30 select-none"
           role="button"
           aria-label={`Drag to add ${item.displayName} node`}

@@ -11,12 +11,12 @@ type Props = {
 
 export function ExtraChildrenPanel({ extras, gatewayDeviceTypeId, decisions, onChange }: Props) {
   const gateway = getDeviceType(gatewayDeviceTypeId);
-  const acceptedProtocols = new Set<string>((gateway?.ports ?? []).flatMap((p) => p.acceptsProtocols ?? []));
+  const gatewayAcceptedTags = new Set<string>((gateway?.ports ?? []).flatMap((p) => p.accepts ?? []));
   const manifestOptions = extras
     .map((child) => getDeviceType(child.reportedTypeLabel))
     .filter((manifest): manifest is NonNullable<typeof manifest> => Boolean(manifest))
     .filter((manifest) => manifest.category === 'sensor')
-    .filter((manifest) => manifest.ports.some((port) => acceptedProtocols.has(String(port.portType))));
+    .filter((manifest) => manifest.ports.some((port) => (port.provides ?? []).some((tag) => gatewayAcceptedTags.has(tag))));
 
   return (
     <Card>

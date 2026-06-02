@@ -8,9 +8,9 @@ registerDeviceType({
   category: 'gateway',
   visual: { iconRef: 'router', accentColor: '#2563eb' },
   ports: [
-    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, acceptsProtocols: ['modbus-rtu', 'rs485-serial-generic'] },
-    { id: 'rs485-2', direction: 'in', portType: 'rs485-bus', maxCount: 16, acceptsProtocols: ['modbus-rtu', 'rs485-serial-generic'] },
-    { id: 'mqtt-listen', direction: 'in', portType: 'mqtt-topic', maxCount: 1, acceptsProtocols: ['mqtt'] },
+    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'rs485-2', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'mqtt-listen', direction: 'in', portType: 'mqtt-topic', maxCount: 1, provides: [], accepts: ['mqtt-stream'] },
   ],
   constraints: { minIntervalMs: 100 },
 });

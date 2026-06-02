@@ -21,6 +21,7 @@ import type { NodeData } from '@controlai-web/shared-types';
 const MAX_HISTORY = 50;
 type ManifestCanvasNodeData = {
   deviceTypeId?: string;
+  deviceTypeVersion?: string;
   category?: string;
   label?: string;
   visual?: { iconRef?: string; accentColor?: string };
@@ -200,7 +201,28 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   onConnect: (connection) => {
     const state = get();
-    const newEdges = addEdge({ ...connection, animated: false }, state.edges);
+    // Bundle awareness: if source handle belongs to a port with bundleSize > 1, thicken edge
+    // and record the bundleSize in edge.data so renderers can show "×N" labels later.
+    let bundleSize = 1;
+    try {
+      const sourceNode = state.nodes.find((n) => n.id === connection.source);
+      const sourceTypeId = (sourceNode?.data as { deviceTypeId?: string } | undefined)?.deviceTypeId;
+      if (sourceTypeId && connection.sourceHandle) {
+        const mf = getDeviceType(sourceTypeId);
+        // Strip instance suffix '-N' from expanded handle id, e.g. 'rs485-1' could mean either
+        // base 'rs485-1' or expanded instance 1 of base 'rs485'. Prefer exact match first.
+        const exact = (mf?.ports ?? []).find((p) => p.id === connection.sourceHandle);
+        const stripped = connection.sourceHandle.replace(/-\d+$/, '');
+        const fallback = exact ?? (mf?.ports ?? []).find((p) => p.id === stripped);
+        bundleSize = (fallback as { bundleSize?: number } | undefined)?.bundleSize ?? 1;
+      }
+    } catch {
+      bundleSize = 1;
+    }
+    const enriched = bundleSize > 1
+      ? { ...connection, animated: false, data: { bundleSize }, style: { strokeWidth: Math.min(8, 1 + bundleSize) }, label: `×${bundleSize}`, labelStyle: { fontSize: 10, fontWeight: 600 } }
+      : { ...connection, animated: false };
+    const newEdges = addEdge(enriched, state.edges);
     set({
       past: pushHistory(state.past, snapshot(state)),
       future: [],
@@ -218,11 +240,15 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         ? (() => {
             assertKnownDeviceType(deviceTypeOrNode);
             const manifest = getDeviceType(deviceTypeOrNode)!;
+            const currentVersion = (manifest as { currentVersion?: string }).currentVersion;
             return {
               id: crypto.randomUUID(),
               type: manifest.category,
               position: position!,
-              data: defaultNodeData(deviceTypeOrNode),
+              data: {
+                ...defaultNodeData(deviceTypeOrNode),
+                deviceTypeVersion: currentVersion,
+              },
             };
           })()
         : deviceTypeOrNode;
@@ -256,6 +282,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const state = get();
     assertKnownDeviceType(newDeviceTypeId);
     const manifest = getDeviceType(newDeviceTypeId)!;
+    const currentVersion = (manifest as { currentVersion?: string }).currentVersion;
     const newNodes = state.nodes.map((n) =>
       n.id === nodeId
         ? {
@@ -264,6 +291,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
             data: {
               ...n.data,
               deviceTypeId: newDeviceTypeId,
+              deviceTypeVersion: currentVersion,
               __orphan: false,
             },
           }
@@ -283,6 +311,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const state = get();
     assertKnownDeviceType(spec.deviceTypeId);
     const manifest = getDeviceType(spec.deviceTypeId)!;
+    const currentVersion = (manifest as { currentVersion?: string }).currentVersion;
     const canvasNodeId = crypto.randomUUID();
     const node: Node<CanvasNodeData> = {
       id: canvasNodeId,
@@ -293,6 +322,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       },
       data: {
         ...defaultNodeData(spec.deviceTypeId),
+        deviceTypeVersion: currentVersion,
         label: spec.label,
       },
     };
@@ -401,7 +431,17 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
         };
       }
 
-      return node;
+      const typedData = node.data as { deviceTypeVersion?: string } | undefined;
+      if (typedData?.deviceTypeVersion) {
+        return node;
+      }
+
+      return {
+        ...node,
+        data: {
+          ...node.data,
+        },
+      };
     });
     // Preserve `lastSaved` if it already exists — loadConfig may be called after a
     // successful save (e.g. on remount with cached query data) and resetting it to

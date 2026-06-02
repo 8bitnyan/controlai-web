@@ -3,6 +3,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { floorPlanRouter } from '../floorPlan';
 
+vi.mock('../../lib/storage/s3', () => ({
+  getS3Client: vi.fn(),
+  _resetS3ClientForTest: vi.fn(),
+  buildFloorPlanObjectKey: vi.fn().mockReturnValue('uploads/staging/orgs/cmorg000000000000000000001/sites/cmsite000000000000000000001/uuid.png'),
+  presignPutObject: vi.fn().mockResolvedValue('https://s3.example.com/presigned'),
+  headObject: vi.fn().mockResolvedValue({ ContentLength: 5_000_000 }),
+  publicUrlFor: vi.fn().mockReturnValue('https://cdn.example.com/uploads/staging/orgs/cmorg000000000000000000001/sites/cmsite000000000000000000001/uuid.png'),
+}));
+
 const ORG_ID = 'cmorg000000000000000000001';
 const SITE_ID = 'cmsite000000000000000000001';
 const FLOOR_PLAN_ID = 'cmfloorplan000000000000001';
@@ -61,5 +70,124 @@ describe('floorPlan router', () => {
     const p = makePrisma();
     p.organizationMember.findUnique.mockResolvedValue(null);
     await expect(makeCaller(p, 'u-no-membership').list({ orgId: ORG_ID, siteId: SITE_ID })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('floorPlan router — upload procedures', () => {
+  it('requestUpload happy-path 5MB PNG returns uploadUrl + objectKey + expiresInSeconds', async () => {
+    const p = makePrisma();
+    const result = await makeCaller(p).requestUpload({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      contentType: 'image/png',
+      sizeBytes: 5 * 1024 * 1024,
+    });
+    expect(result).toMatchObject({
+      uploadUrl: 'https://s3.example.com/presigned',
+      objectKey: expect.stringContaining('uploads/staging/orgs/'),
+      expiresInSeconds: 300,
+    });
+  });
+
+  it('requestUpload with unsupported contentType → BAD_REQUEST', async () => {
+    const p = makePrisma();
+    // zod enum rejects 'application/pdf' at input parse stage → BAD_REQUEST
+    await expect(
+      makeCaller(p).requestUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        contentType: 'application/pdf' as 'image/png',
+        sizeBytes: 1_000_000,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('requestUpload with sizeBytes > 20MB → BAD_REQUEST', async () => {
+    const p = makePrisma();
+    // zod .max() rejects oversized values at input parse stage → BAD_REQUEST
+    await expect(
+      makeCaller(p).requestUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        contentType: 'image/png',
+        sizeBytes: 25_000_000,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('requestUpload with non-org-member → FORBIDDEN', async () => {
+    const p = makePrisma();
+    p.organizationMember.findUnique.mockResolvedValue(null);
+    await expect(
+      makeCaller(p, 'u-no-membership').requestUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        contentType: 'image/png',
+        sizeBytes: 1_000_000,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('confirmUpload happy-path creates FloorPlan row and returns it', async () => {
+    const { headObject } = await import('../../lib/storage/s3');
+    (headObject as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ContentLength: 500_000 });
+
+    const p = makePrisma();
+    const expectedRow = {
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      name: 'Level 1',
+      kind: 'PLAN',
+      imageUrl: 'https://cdn.example.com/uploads/staging/orgs/cmorg000000000000000000001/sites/cmsite000000000000000000001/uuid.png',
+      imageWidth: 1920,
+      imageHeight: 1080,
+    };
+    p.floorPlan.create.mockResolvedValue(expectedRow);
+
+    const result = await makeCaller(p).confirmUpload({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      name: 'Level 1',
+      kind: 'PLAN',
+      objectKey: `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/uuid.png`,
+      imageWidth: 1920,
+      imageHeight: 1080,
+    });
+
+    expect(p.floorPlan.create).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ id: FLOOR_PLAN_ID, name: 'Level 1' });
+  });
+
+  it('confirmUpload with cross-site objectKey → BAD_REQUEST "object key site mismatch"', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).confirmUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        name: 'Level 1',
+        kind: 'PLAN',
+        objectKey: `uploads/staging/orgs/${ORG_ID}/sites/cmsite999999999999999999999/evil.png`,
+        imageWidth: 1920,
+        imageHeight: 1080,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'object key site mismatch' });
+  });
+
+  it('confirmUpload when S3 HEAD returns null → NOT_FOUND "upload not found"', async () => {
+    const { headObject } = await import('../../lib/storage/s3');
+    (headObject as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).confirmUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        name: 'Level 1',
+        kind: 'PLAN',
+        objectKey: `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/uuid.png`,
+        imageWidth: 1920,
+        imageHeight: 1080,
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'upload not found' });
   });
 });

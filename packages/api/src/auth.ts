@@ -37,6 +37,20 @@ export const auth = betterAuth({
       allowUserToCreateOrganization: true,
       organizationLimit: 5,
       membershipLimit: 100,
+      // Map better-auth's expected model/field names onto this project's Prisma schema.
+      // - Prisma model `OrganizationMember` (not `Member`)
+      // - Prisma model `OrganizationInvitation` (not `Invitation`)
+      // - FK field `orgId` on both (not `organizationId`)
+      schema: {
+        member: {
+          modelName: 'organizationMember',
+          fields: { organizationId: 'orgId' },
+        },
+        invitation: {
+          modelName: 'organizationInvitation',
+          fields: { organizationId: 'orgId' },
+        },
+      },
     }),
   ],
 

@@ -1,7 +1,7 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
-  transpilePackages: ['@controlai-web/api', '@controlai-web/db', '@controlai-web/shared-types'],
+  transpilePackages: ['@controlai-web/api', '@controlai-web/db', '@controlai-web/runtime-drivers', '@controlai-web/shared-types'],
   experimental: {},
   async redirects() {
     return [

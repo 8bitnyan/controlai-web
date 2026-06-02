@@ -16,6 +16,8 @@ import './manifests/daejak/daejak-vm';
 
 export * from './schema';
 export * from './registry';
+export { listDeviceTypesFromCode } from './code-registry';
+export { hydrateRegistryFromDb } from './runtime-registry';
 export * from './port-types';
-export * from './protocol-families';
 export * from './default-data';
+export * from './reserved-tags';

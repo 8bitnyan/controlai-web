@@ -1,7 +1,9 @@
 import { TRPCError } from '@trpc/server';
+import { observable } from '@trpc/server/observable';
 import { z } from 'zod';
 import { SignJWT } from 'jose';
-import { router, orgProcedure } from '../trpc';
+import { router, orgProcedure, protectedProcedure } from '../trpc';
+import { onDeviceTypeChanged } from '../lib/event-bus';
 
 // Validate STREAM_JWT_SECRET is set at startup
 const STREAM_JWT_SECRET_RAW = process.env.STREAM_JWT_SECRET;
@@ -85,4 +87,12 @@ export const streamRouter = router({
       const token = await new SignJWT({ kind: 'siteGroupInbound', siteGroupId: sg.id, userId: ctx.userId }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt(now).setExpirationTime(exp).sign(secret);
       return { token, expiresAt: new Date(exp * 1000).toISOString(), streamUrl: `${SIMULATOR_PUBLIC_URL}/sitegroups/${sg.id}/inbound` };
     }),
+  deviceTypeOnChanged: protectedProcedure.subscription(() => {
+    return observable((emit) => {
+      const off = onDeviceTypeChanged((event) => {
+        emit.next(event);
+      });
+      return () => off();
+    });
+  }),
 });

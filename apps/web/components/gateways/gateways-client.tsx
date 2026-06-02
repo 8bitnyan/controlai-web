@@ -88,7 +88,12 @@ export function GatewaysClient({ orgId, siteGroupId }: GatewaysClientProps) {
             <tbody className="divide-y">
               {list.map((gw) => (
                 <tr key={gw.id} className="hover:bg-muted/20">
-                  <td className="px-4 py-2 font-medium">{gw.label}</td>
+                  <td className="px-4 py-2 font-medium">
+                    <div className="flex items-center gap-2">
+                      <span>{gw.label}</span>
+                      {gw.isSystemRoot ? <Badge variant="default">시스템 루트</Badge> : null}
+                    </div>
+                  </td>
                   <td className="px-4 py-2 text-muted-foreground capitalize">{gw.kind}</td>
                   <td className="px-4 py-2 text-xs font-mono text-muted-foreground">{gw.mode}</td>
                   <td className="px-4 py-2">
@@ -136,20 +141,32 @@ export function GatewaysClient({ orgId, siteGroupId }: GatewaysClientProps) {
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        title="Delete"
-                        onClick={() => {
-                          if (confirm(`Delete gateway "${gw.label}"?`)) {
-                            deleteMutation.mutate({ orgId, gatewayId: gw.id });
-                          }
-                        }}
-                        disabled={deleteMutation.isPending}
-                        className="text-destructive hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
+                      {!gw.isSystemRoot ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Delete"
+                          onClick={() => {
+                            if (confirm(`Delete gateway "${gw.label}"?`)) {
+                              deleteMutation.mutate({ orgId, gatewayId: gw.id });
+                            }
+                          }}
+                          disabled={deleteMutation.isPending}
+                          className="text-destructive hover:text-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="시스템 루트 게이트웨이는 삭제할 수 없습니다"
+                          disabled
+                          className="text-muted-foreground"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>

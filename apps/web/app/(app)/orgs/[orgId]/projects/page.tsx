@@ -171,7 +171,7 @@ export default function ProjectsPage() {
                     }
                   />
                 </div>
-                <CardDescription className="flex items-center gap-1.5 text-xs">
+                <div className="text-muted-foreground flex items-center gap-1.5 text-xs">
                   <Server className="h-3 w-3" />
                   {node.instance.name}
                   <Badge
@@ -186,7 +186,7 @@ export default function ProjectsPage() {
                   >
                     {node.instance.status}
                   </Badge>
-                </CardDescription>
+                </div>
               </CardHeader>
               <CardContent>
                 <p className="text-xs text-muted-foreground">

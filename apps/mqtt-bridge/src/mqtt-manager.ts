@@ -17,24 +17,28 @@ const IDLE_TIMEOUT_MS = 60_000;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const LAST_SEEN_THROTTLE_MS = 30_000;
-const INCOMING_UPSERT_THROTTLE_MS = 30_000;
+// N-class (gateway-level) traffic is repetitive enumeration metadata — 30s
+// throttle is fine. D-class (per-child sensor data) is the actual signal
+// users want to see — throttle hard at ~2s so a single VM update isn't
+// blocked by a slightly earlier MAIN NDATA on the same hwid.
+const INCOMING_UPSERT_THROTTLE_N_MS = 30_000;
+const INCOMING_UPSERT_THROTTLE_D_MS = 2_000;
 const PAYLOAD_SNIPPET_MAX_LENGTH = 2048;
-const MODULES_NBIRTH_TOPIC_RE = /^modules\/[^/]+\/NBIRTH\/([^/]+)$/;
-const MODULES_NDATA_TOPIC_RE = /^modules\/[^/]+\/NDATA\/([^/]+)$/;
-const MODULES_NDEATH_TOPIC_RE = /^modules\/[^/]+\/NDEATH\/([^/]+)$/;
+// N-class topics come from the gateway (MAIN); D-class topics come from each
+// child device on the RS-485 bus (e.g. DAEJAK_VM). All forms expose the
+// publisher's hwid in the last segment.
+const MODULES_TOPIC_RE = /^modules\/[^/]+\/(NBIRTH|NDATA|NDEATH|DBIRTH|DDATA|DDEATH)\/([^/]+)$/;
+
+type IncomingMsgType = 'NBIRTH' | 'NDATA' | 'NDEATH' | 'DBIRTH' | 'DDATA' | 'DDEATH';
 
 const lastSeenWriteByDeviceKey = new Map<string, number>();
 const lastIncomingUpsertByHwid = new Map<string, number>();
 const poolDescendantsCache = new Map<string, string[]>();
 
-function extractHwidFromTopic(topic: string): { hwid: string; msgType: 'NBIRTH' | 'NDATA' | 'NDEATH' } | null {
-  let m = topic.match(MODULES_NBIRTH_TOPIC_RE);
-  if (m) return { hwid: m[1], msgType: 'NBIRTH' };
-  m = topic.match(MODULES_NDATA_TOPIC_RE);
-  if (m) return { hwid: m[1], msgType: 'NDATA' };
-  m = topic.match(MODULES_NDEATH_TOPIC_RE);
-  if (m) return { hwid: m[1], msgType: 'NDEATH' };
-  return null;
+function extractHwidFromTopic(topic: string): { hwid: string; msgType: IncomingMsgType } | null {
+  const m = topic.match(MODULES_TOPIC_RE);
+  if (!m) return null;
+  return { hwid: m[2]!, msgType: m[1]! as IncomingMsgType };
 }
 
 async function getDescendantsForPool(poolId: string): Promise<string[]> {
@@ -43,6 +47,71 @@ async function getDescendantsForPool(poolId: string): Promise<string[]> {
   const descendants = await descendantsOfPool(poolId, prisma);
   poolDescendantsCache.set(poolId, descendants);
   return descendants;
+}
+
+/**
+ * Convert the CBOR `id` byte buffer (variants below) to an uppercase hex
+ * string suitable for `IncomingDevice.hwid`:
+ *   • Uint8Array         — cbor-x default for byte strings
+ *   • Buffer (Node)      — extends Uint8Array, same path
+ *   • { type:'Buffer', data:[…] } — JSON re-shape
+ *   • number[]           — naive JSON array
+ * Returns null when the input doesn't look like 1–32 bytes.
+ */
+function idBufferToHex(value: unknown): string | null {
+  let bytes: number[] | null = null;
+  if (value instanceof Uint8Array) {
+    bytes = Array.from(value);
+  } else if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    (value as { type?: unknown }).type === 'Buffer' &&
+    Array.isArray((value as { data?: unknown[] }).data)
+  ) {
+    bytes = (value as { data: number[] }).data;
+  } else if (Array.isArray(value) && value.every((n) => typeof n === 'number' && n >= 0 && n <= 255)) {
+    bytes = value as number[];
+  } else if (typeof value === 'string' && /^[0-9a-fA-F]+$/.test(value) && value.length % 2 === 0) {
+    return value.toUpperCase();
+  }
+  if (!bytes || bytes.length === 0 || bytes.length > 32) return null;
+  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+/**
+ * Extract embedded child devices from a decoded CBOR (or JSON) payload.
+ * The DAEJAK_MAIN firmware emits its RS-485 bus roster under `info.devices[]`
+ * on NBIRTH/NDATA; some other firmwares put it at `children[]`/`devices[]`/
+ * `modules[]` top-level. Returns one entry per recognizable child.
+ *
+ * Each child is normalized to its own self-contained snippet so the UI can
+ * render the same `type`/payload viewer for it as for the parent.
+ */
+function extractChildren(parsed: unknown, parentHwid: string): Array<{ hwid: string; snippet: Record<string, unknown> }> {
+  if (!parsed || typeof parsed !== 'object') return [];
+  const decoded = parsed as Record<string, unknown>;
+
+  const info = decoded.info && typeof decoded.info === 'object' ? (decoded.info as Record<string, unknown>) : null;
+  const candidate =
+    (info && Array.isArray(info.devices) ? info.devices : null) ??
+    (Array.isArray(decoded.children) ? decoded.children : null) ??
+    (Array.isArray(decoded.devices) ? decoded.devices : null) ??
+    (Array.isArray(decoded.modules) ? decoded.modules : null);
+  if (!candidate) return [];
+
+  const out: Array<{ hwid: string; snippet: Record<string, unknown> }> = [];
+  for (const raw of candidate) {
+    if (!raw || typeof raw !== 'object') continue;
+    const child = raw as Record<string, unknown>;
+    const hwid = idBufferToHex(child.id);
+    if (!hwid) continue;
+    // Tag the parent hwid so the device-tree can render this child nested
+    // under its gateway. The `_parentHwid` field is internal (underscore-
+    // prefixed) and consumed by `device-tree.tsx`'s synthesized-row pass.
+    out.push({ hwid, snippet: { ...child, id: hwid, _parentHwid: parentHwid } });
+  }
+  return out;
 }
 
 const logger = {
@@ -199,60 +268,188 @@ function createClient(poolId: string, config: BrokerConfig): void {
     if (extracted) {
       try {
         const descendants = await getDescendantsForPool(poolId);
-        const existingDevice = await prisma.device.findFirst({
+        const isNClass = extracted.msgType === 'NBIRTH' || extracted.msgType === 'NDATA' || extracted.msgType === 'NDEATH';
+
+        // ── Publisher row (topic-hwid; gateway for N-class, child for D-class)
+        const publisherExisting = await prisma.device.findFirst({
             where: {
               realUuid: extracted.hwid,
-              site: {
-                brokers: {
-                  some: {
-                    id: {
-                      in: descendants,
-                    },
-                  },
-                },
-              },
+              site: { brokers: { some: { id: { in: descendants } } } },
             },
             select: { deviceKey: true },
           });
-        if (existingDevice) return;
+        if (!publisherExisting) {
+          // Throttle per (hwid, msgClass) so a slightly-earlier NDATA on the
+          // same hwid does NOT block the richer DDATA that follows. Without
+          // this split, MAIN's NDATA→fanout writes the VM's row (under the
+          // shared throttle bucket) and the VM's own DDATA gets dropped for
+          // ~30s, leaving the snippet stuck on enumeration metadata.
+          const msgClass = isNClass ? 'N' : 'D';
+          const throttleKey = `${poolId}:${extracted.hwid}:${msgClass}`;
+          const throttleMs = isNClass ? INCOMING_UPSERT_THROTTLE_N_MS : INCOMING_UPSERT_THROTTLE_D_MS;
+          const lastUpsertTs = lastIncomingUpsertByHwid.get(throttleKey);
+          if (lastUpsertTs === undefined || receivedAt - lastUpsertTs > throttleMs) {
+            // D-class wire payloads don't carry `_parentHwid` — that linkage
+            // is tagged on the row when the parent MAIN's NDATA fanout runs.
+            // Preserve it across updates so the device-tree hierarchy doesn't
+            // blink-orphan the child between MAIN's NDATAs.
+            let preservedParentHwid: string | null = null;
+            if (!isNClass) {
+              try {
+                const existing = await prisma.incomingDevice.findUnique({
+                  where: { rootBrokerId_hwid: { rootBrokerId: poolId, hwid: extracted.hwid } },
+                  select: { lastPayloadSnippet: true },
+                });
+                const prevSnippet = existing?.lastPayloadSnippet as Record<string, unknown> | null | undefined;
+                if (prevSnippet && typeof prevSnippet === 'object' && typeof prevSnippet._parentHwid === 'string') {
+                  preservedParentHwid = prevSnippet._parentHwid;
+                }
+              } catch {
+                /* preservation is best-effort */
+              }
+            }
 
-        const throttleKey = `${poolId}:${extracted.hwid}`;
-        const lastUpsertTs = lastIncomingUpsertByHwid.get(throttleKey);
-        if (lastUpsertTs !== undefined && receivedAt - lastUpsertTs <= INCOMING_UPSERT_THROTTLE_MS) return;
+            // Tag the snippet's `_source` so the N-class fanout (next block)
+            // can decide whether to overwrite. D wins permanently once seen
+            // — gateway-level enumeration is strictly less informative than
+            // the child's own DBIRTH/DDATA.
+            let snippet: unknown = (() => {
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return parsed;
+              const base: Record<string, unknown> = {
+                ...(parsed as Record<string, unknown>),
+                _source: msgClass,
+              };
+              if (preservedParentHwid) base._parentHwid = preservedParentHwid;
+              return base;
+            })();
+            try {
+              const s = JSON.stringify(snippet);
+              if (s && s.length > PAYLOAD_SNIPPET_MAX_LENGTH) {
+                snippet = {
+                  _truncated: true,
+                  preview: s.slice(0, PAYLOAD_SNIPPET_MAX_LENGTH),
+                  _source: msgClass,
+                  ...(preservedParentHwid ? { _parentHwid: preservedParentHwid } : {}),
+                };
+              }
+            } catch {
+              snippet = null;
+            }
 
-        let snippet: unknown = parsed;
-        try {
-          const s = JSON.stringify(parsed);
-          if (s && s.length > PAYLOAD_SNIPPET_MAX_LENGTH) {
-            snippet = { _truncated: true, preview: s.slice(0, PAYLOAD_SNIPPET_MAX_LENGTH) };
-          }
-        } catch {
-          snippet = null;
-        }
-
-        const upserted = await prisma.incomingDevice.upsert({
-            where: {
-              rootBrokerId_hwid: {
+            const upserted = await prisma.incomingDevice.upsert({
+              where: { rootBrokerId_hwid: { rootBrokerId: poolId, hwid: extracted.hwid } },
+              update: { lastSeenAt: new Date(), lastTopic: topic, lastPayloadSnippet: snippet as any },
+              create: {
                 rootBrokerId: poolId,
                 hwid: extracted.hwid,
+                lastTopic: topic,
+                lastPayloadSnippet: snippet as any,
+                status: 'NEW',
               },
+              select: { id: true },
+            });
+            lastIncomingUpsertByHwid.set(throttleKey, receivedAt);
+            sseFanout.emitIncomingDeviceUpserted(poolId, upserted.id);
+          }
+        }
+
+        // ── Children embedded in the N-class payload (RS-485 bus roster) ──
+        // Only NBIRTH/NDATA carry the gateway's child enumeration under
+        // `info.devices[]`. This block exists to (a) ensure each child has
+        // an IncomingDevice row and (b) tag it with `_parentHwid` so the
+        // device-tree nests it under the gateway.
+        //
+        // CRITICAL: this is the *low-value* code path — the child's own
+        // DBIRTH/DDATA carries the actual sensor readings. So when an
+        // existing row already has a D-source snippet, we must NOT clobber
+        // it with the enumeration metadata. We only refresh `lastSeenAt`
+        // (and ensure `_parentHwid`) in that case.
+        for (const child of isNClass ? extractChildren(parsed, extracted.hwid) : []) {
+          // Skip when a Device row already claims this child's hwid in this
+          // pool (registered).
+          const childExisting = await prisma.device.findFirst({
+            where: {
+              realUuid: child.hwid,
+              site: { brokers: { some: { id: { in: descendants } } } },
             },
-            update: {
-              lastSeenAt: new Date(),
-              lastTopic: topic,
-               lastPayloadSnippet: snippet as any,
-            },
+            select: { deviceKey: true },
+          });
+          if (childExisting) continue;
+
+          const throttleKey = `${poolId}:${child.hwid}:N`;
+          const lastUpsertTs = lastIncomingUpsertByHwid.get(throttleKey);
+          if (lastUpsertTs !== undefined && receivedAt - lastUpsertTs <= INCOMING_UPSERT_THROTTLE_N_MS) continue;
+
+          // Inspect whatever snippet is on the row already. If it's D-sourced,
+          // we never overwrite it — just keep `_parentHwid` current and bump
+          // `lastSeenAt`. If it's missing or N-sourced, the fanout snippet
+          // wins (because nothing better has arrived yet).
+          let existingIsDSource = false;
+          let existingId: string | null = null;
+          try {
+            const existing = await prisma.incomingDevice.findUnique({
+              where: { rootBrokerId_hwid: { rootBrokerId: poolId, hwid: child.hwid } },
+              select: { id: true, lastPayloadSnippet: true },
+            });
+            existingId = existing?.id ?? null;
+            const prev = existing?.lastPayloadSnippet as Record<string, unknown> | null | undefined;
+            if (prev && typeof prev === 'object' && prev._source === 'D') existingIsDSource = true;
+          } catch {
+            /* read is best-effort */
+          }
+
+          if (existingIsDSource) {
+            // Cheap path: touch lastSeenAt and re-assert parentHwid in case
+            // it ever drifts. Snippet stays as-is (D-class payload).
+            try {
+              if (existingId) {
+                await prisma.incomingDevice.update({
+                  where: { id: existingId },
+                  data: { lastSeenAt: new Date(), lastTopic: topic },
+                });
+                lastIncomingUpsertByHwid.set(throttleKey, receivedAt);
+                sseFanout.emitIncomingDeviceUpserted(poolId, existingId);
+              }
+            } catch (err: unknown) {
+              logger.warn({ event: 'incoming-device-touch-failed', err });
+            }
+            continue;
+          }
+
+          // Snippet for a child is the child sub-object (has {id, type, …})
+          // tagged with `_source:'N'` so future D-class messages know they
+          // are allowed to overwrite this.
+          let childSnippet: unknown = { ...child.snippet, _source: 'N' };
+          try {
+            const s = JSON.stringify(childSnippet);
+            if (s && s.length > PAYLOAD_SNIPPET_MAX_LENGTH) {
+              childSnippet = {
+                _truncated: true,
+                preview: s.slice(0, PAYLOAD_SNIPPET_MAX_LENGTH),
+                type: child.snippet.type,
+                _source: 'N',
+                _parentHwid: extracted.hwid,
+              };
+            }
+          } catch {
+            childSnippet = null;
+          }
+
+          const upserted = await prisma.incomingDevice.upsert({
+            where: { rootBrokerId_hwid: { rootBrokerId: poolId, hwid: child.hwid } },
+            update: { lastSeenAt: new Date(), lastTopic: topic, lastPayloadSnippet: childSnippet as any },
             create: {
               rootBrokerId: poolId,
-              hwid: extracted.hwid,
+              hwid: child.hwid,
               lastTopic: topic,
-               lastPayloadSnippet: snippet as any,
+              lastPayloadSnippet: childSnippet as any,
               status: 'NEW',
-             },
+            },
             select: { id: true },
-           });
-        lastIncomingUpsertByHwid.set(throttleKey, receivedAt);
-        sseFanout.emitIncomingDeviceUpserted(poolId, upserted.id);
+          });
+          lastIncomingUpsertByHwid.set(throttleKey, receivedAt);
+          sseFanout.emitIncomingDeviceUpserted(poolId, upserted.id);
+        }
       } catch (err: unknown) {
         logger.warn({ event: 'incoming-device-upsert-failed', err });
       }

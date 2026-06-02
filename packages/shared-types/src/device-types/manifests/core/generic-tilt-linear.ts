@@ -7,7 +7,7 @@ registerDeviceType({
   model: 'GEN-TILT-LINEAR',
   category: 'sensor',
   visual: { iconRef: 'ruler', accentColor: '#14b8a6' },
-  ports: [{ id: 'upstream', direction: 'out', portType: 'rs485-bus', maxCount: 16, acceptsProtocols: ['modbus-rtu', 'rs485-serial-generic'] }],
+  ports: [{ id: 'upstream', direction: 'out', portType: 'rs485-bus', maxCount: 16, provides: ['rs485-uplink'], accepts: [] }],
   defaultSignal: { rateMs: 1000, format: 'json', units: 'deg', range: { min: -180, max: 180 } },
   datasheet: { certifications: ['chainLength:1-16 default:4'] },
   constraints: { minIntervalMs: 100 },

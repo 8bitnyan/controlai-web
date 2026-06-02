@@ -58,6 +58,20 @@ See [`apps/web/.env.example`](apps/web/.env.example) for all required and option
 Notable vars for default daemon bootstrap:
 - `DEFAULT_DAEMON_BASE_URL=https://default.daemons.controlai.io` — shared default-daemon HTTPS base URL (set per-environment).
 - `DEFAULT_DAEMON_BEARER_TOKEN=` — bearer token for the shared default daemon (encrypted at rest in the DB; required for org bootstrap).
+- `SYSTEM_ADMIN_EMAILS=` — comma-separated emails that are promoted to instance-wide `User.isSystemAdmin = true`.
+
+## Device Type Builder
+
+- Routes: `/admin/device-types`, `/admin/device-types/new`, `/admin/device-types/[id]/edit`
+- Versioning: `major.minor`.
+  - Breaking manifest changes require a **major** bump.
+  - Non-breaking manifest changes use a **minor** bump.
+- Breaking-change UX: edit flow shows a modal with detected breaking issues, requires a change note, and requires explicit **"I understand"** confirmation before save.
+- Tag conventions:
+  - Tags must be kebab-case (`^[a-z][a-z0-9-]*$`).
+  - Connection compatibility is based on intersection of `source.provides ∩ target.accepts`.
+  - Reserved pipeline tags: `mqtt-stream`, `metric-stream`, `rs485-uplink`.
+  - Wildcard `*` is supported.
 
 ## Scripts
 

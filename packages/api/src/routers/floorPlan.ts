@@ -1,5 +1,15 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import {
+  FloorPlanConfirmUploadInput,
+  FloorPlanRequestUploadInput,
+} from '@controlai-web/shared-types';
+import {
+  buildFloorPlanObjectKey,
+  headObject,
+  presignPutObject,
+  publicUrlFor,
+} from '../lib/storage/s3';
 import { orgProcedure, router } from '../trpc';
 
 const FloorPlanKindSchema = z.enum(['PLAN', 'SECTION', 'ELEVATION', 'OTHER']);
@@ -114,6 +124,78 @@ export const floorPlanRouter = router({
 
       return floorPlanRepo.delete({
         where: { id: input.floorPlanId },
+      });
+    }),
+
+  requestUpload: orgProcedure
+    .input(FloorPlanRequestUploadInput.extend({ orgId: z.string().cuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
+        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
+
+      const site = await siteRepo?.findUnique({
+        where: { id: input.siteId },
+        include: { project: true },
+      });
+      if (!site || site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      if (input.contentType !== 'image/png' && input.contentType !== 'image/jpeg') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'unsupported content type' });
+      }
+      if (input.sizeBytes > 20 * 1024 * 1024) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'file too large' });
+      }
+
+      const extension = input.contentType === 'image/png' ? 'png' : 'jpg';
+      const objectKey = buildFloorPlanObjectKey({ orgId: ctx.orgId!, siteId: input.siteId, extension });
+      const uploadUrl = await presignPutObject({
+        objectKey,
+        contentType: input.contentType,
+        contentLength: input.sizeBytes,
+        expiresIn: 300,
+      });
+
+      return { uploadUrl, objectKey, expiresInSeconds: 300 };
+    }),
+
+  confirmUpload: orgProcedure
+    .input(FloorPlanConfirmUploadInput.extend({ orgId: z.string().cuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
+        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { create: Function } }).floorPlan;
+
+      const site = await siteRepo?.findUnique({
+        where: { id: input.siteId },
+        include: { project: true },
+      });
+      if (!site || site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      const expectedPrefix = `uploads/staging/orgs/${ctx.orgId!}/sites/${input.siteId}/`;
+      if (!input.objectKey.startsWith(expectedPrefix)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'object key site mismatch' });
+      }
+
+      const meta = await headObject(input.objectKey);
+      if (meta === null) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'upload not found' });
+      }
+
+      const imageUrl = publicUrlFor(input.objectKey);
+
+      return floorPlanRepo.create({
+        data: {
+          siteId: input.siteId,
+          name: input.name,
+          kind: input.kind,
+          imageUrl,
+          imageWidth: input.imageWidth,
+          imageHeight: input.imageHeight,
+        },
       });
     }),
 });

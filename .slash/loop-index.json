@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "runId": "20260602-164359-spec-add-floorplan-placement-ui",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260602-164359-spec-add-floorplan-placement-ui/.slash/ralph/20260602-164359-spec-add-floorplan-placement-ui",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260602-164359-spec-add-floorplan-placement-ui",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "add-floorplan-placement-ui",
+      "batchId": "ralph_20260602-164359-spec-add-floorplan-placement-ui",
+      "startedAt": "2026-06-02T07:44:01.401Z"
+    }
+  ]
+}

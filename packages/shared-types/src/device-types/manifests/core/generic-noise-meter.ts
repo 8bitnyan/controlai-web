@@ -7,7 +7,7 @@ registerDeviceType({
   model: 'GEN-NOISE-METER',
   category: 'sensor',
   visual: { iconRef: 'mic', accentColor: '#ef4444' },
-  ports: [{ id: 'upstream', direction: 'out', portType: 'analog-input', maxCount: 1, acceptsProtocols: ['analog-4-20ma'] }],
+  ports: [{ id: 'upstream', direction: 'out', portType: 'analog-input', maxCount: 1, provides: ['analog-uplink'], accepts: [] }],
   defaultSignal: { rateMs: 1000, format: 'binary', units: 'dBA', range: { min: 30, max: 130 } },
   constraints: { minIntervalMs: 100 },
 });

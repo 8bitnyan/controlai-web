@@ -1,4 +1,5 @@
 import { prisma } from '@controlai-web/db';
+import { hydrateRegistryFromDb, seedDeviceTypesFromCode } from './seed-device-types';
 
 const REMEDIATION_CMD = 'pnpm --filter @controlai-web/db db:migrate-devices --site-group <id>';
 
@@ -20,4 +21,9 @@ export async function enforceGatewayDeviceKeyStartupGate(
   }
 
   logger.warn(message);
+}
+
+export async function bootstrapDeviceTypesAtStartup(): Promise<void> {
+  await seedDeviceTypesFromCode(prisma);
+  await hydrateRegistryFromDb(prisma);
 }

@@ -35,6 +35,13 @@ export interface GatewayDTO {
   lastStatus: GatewayStatus;
   lastError: string | null;
   hasCerts: boolean;
+  /**
+   * True when this gateway belongs to the SiteGroup that hosts the
+   * `isSystemRoot=true` Broker. UI must render a "시스템 루트" badge and
+   * disable the delete action; the API also refuses `gateway.delete` for
+   * these rows.
+   */
+  isSystemRoot: boolean;
 }
 
 export interface DetectBrokerEndpointResult {

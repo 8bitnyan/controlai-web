@@ -110,6 +110,11 @@ export function AppShell({
         ...(isSystemAdmin
           ? [
               {
+                label: 'Device Types',
+                href: '/admin/device-types',
+                icon: ShieldCheck,
+              },
+              {
                 label: '시스템 기본값',
                 href: `/orgs/${currentOrg.id}/settings/system-defaults`,
                 icon: ShieldCheck,

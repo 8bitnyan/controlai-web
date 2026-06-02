@@ -1,30 +1,11 @@
 export * from './enums';
+export * from './floor-plan';
 export * from './validation';
-export {
-  NODE_TYPES,
-  SensorDataSchema,
-  GatewayDataSchema,
-  BrokerDataSchema,
-  IngestDataSchema,
-  TimescaleDBDataSchema,
-  MonitoringDataSchema,
-  NodeDataSchema,
-} from './node-types';
-export type {
-  NodeType,
-  SensorData,
-  GatewayData,
-  BrokerData,
-  IngestData,
-  TimescaleDBData,
-  MonitoringData,
-  NodeData,
-  NodeStatus,
-} from './node-types';
+export type { BrokerData, NodeData, NodeStatus, NodeType } from './node-types';
 export * from './apply';
-export * from './connection-rules';
 export * from './gateway';
 export * from './device-types';
+export { listDeviceTypesFromCode, hydrateRegistryFromDb } from './device-types';
 export * from './token-bucket';
 export * from './registration';
 export * from './telemetry';

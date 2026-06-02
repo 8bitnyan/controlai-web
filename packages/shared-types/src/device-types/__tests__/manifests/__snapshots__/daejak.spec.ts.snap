@@ -18,13 +18,14 @@ exports[`daejak manifests > registers 'daejak-main-v1' 1`] = `
   "model": "MAIN-V1",
   "ports": [
     {
-      "acceptsProtocols": [
-        "modbus-rtu",
+      "accepts": [
+        "rs485-uplink",
       ],
       "direction": "in",
       "id": "rs485-1",
       "maxCount": 16,
       "portType": "rs485-bus",
+      "provides": [],
     },
   ],
   "registrationHints": {

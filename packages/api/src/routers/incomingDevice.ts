@@ -37,6 +37,39 @@ export const incomingDeviceRouter = router({
       });
     }),
 
+  listForSiteGroup: ownerAdminProcedure
+    .input(
+      z.object({
+        orgId: z.string(),
+        siteGroupId: z.string(),
+        status: z.array(z.nativeEnum(IncomingDeviceStatus)).optional(),
+        take: z.number().int().positive().max(200).optional(),
+        skip: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      // A SiteGroup (URL `siteId`) owns one or more Brokers. The mqtt-bridge
+      // writes IncomingDevice.rootBrokerId as the pool root Broker.id
+      // (resolved via getPoolId/resolveBrokerChain). Pool roots always live
+      // in this SiteGroup, so any IncomingDevice whose rootBrokerId is one of
+      // this SiteGroup's Broker ids belongs to it.
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      if (brokers.length === 0) return [];
+      const brokerIds = brokers.map((b) => b.id);
+      return ctx.prisma.incomingDevice.findMany({
+        where: {
+          rootBrokerId: { in: brokerIds },
+          status: { in: input.status ?? ['NEW'] },
+        },
+        orderBy: { lastSeenAt: 'desc' },
+        ...(input.take !== undefined ? { take: input.take } : {}),
+        ...(input.skip !== undefined ? { skip: input.skip } : {}),
+      });
+    }),
+
   listLinkCandidates: ownerAdminProcedure
     .input(
       z.object({ orgId: z.string(), rootBrokerId: z.string(), siteId: z.string().optional(), deviceTypeId: z.string().optional() }),
@@ -119,6 +152,28 @@ export const incomingDeviceRouter = router({
     .mutation(async ({ ctx, input }) =>
       ctx.prisma.incomingDevice.update({ where: { id: input.incomingId }, data: { status: 'PINNED' } }),
     ),
+
+  resetForSiteGroup: ownerAdminProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      // Delete every NEW (discovered, unbound) IncomingDevice row whose
+      // rootBrokerId belongs to a Broker under this SiteGroup. LINKED /
+      // PINNED / DISMISSED rows are preserved — only the live "discovered"
+      // bucket users see in the Device Tree is cleared. The bridge will
+      // recreate rows as boards re-announce themselves.
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      if (brokers.length === 0) return { deleted: 0 };
+      const result = await ctx.prisma.incomingDevice.deleteMany({
+        where: {
+          rootBrokerId: { in: brokers.map((b) => b.id) },
+          status: 'NEW',
+        },
+      });
+      return { deleted: result.count };
+    }),
 
   sweep: ownerAdminProcedure
     .input(z.object({ orgId: z.string(), olderThanDays: z.number().int().positive().optional() }))

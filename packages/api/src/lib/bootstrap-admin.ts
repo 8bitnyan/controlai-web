@@ -70,12 +70,14 @@ export async function bootstrapAdmin(prisma: PrismaClient): Promise<BootstrapRes
   }
 
   const adminEnv = resolveAdminEnv();
+  const rawSystemAdmins = process.env.SYSTEM_ADMIN_EMAILS ?? '';
+  const systemAdminEmails = rawSystemAdmins.split(',').map((email) => email.trim()).filter(Boolean);
 
   const existingUser = await prisma.user.findUnique({ where: { email: adminEnv.email } });
   const user = await prisma.user.upsert({
     where: { email: adminEnv.email },
-    update: { name: adminEnv.name, emailVerified: true },
-    create: { email: adminEnv.email, name: adminEnv.name, emailVerified: true },
+    update: { name: adminEnv.name, emailVerified: true, isSystemAdmin: true },
+    create: { email: adminEnv.email, name: adminEnv.name, emailVerified: true, isSystemAdmin: true },
   });
   const userBootstrapped = !existingUser;
 
@@ -146,6 +148,21 @@ export async function bootstrapAdmin(prisma: PrismaClient): Promise<BootstrapRes
   }
 
   const rootBrokerResult = await bootstrapSystemRootBroker(prisma, org.id);
+
+  for (const email of systemAdminEmails) {
+    await prisma.user.upsert({
+      where: { email },
+      update: { isSystemAdmin: true },
+      create: { email, name: email.split('@')[0] || email, emailVerified: true, isSystemAdmin: true },
+    });
+  }
+
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_NO_SYSTEM_ADMIN !== 'true') {
+    const systemAdminCount = await prisma.user.count({ where: { isSystemAdmin: true } });
+    if (systemAdminCount === 0) {
+      throw new Error('Production startup refused: no system admin users found');
+    }
+  }
 
   if (userBootstrapped) {
     await prisma.auditLog.create({ data: { orgId: org.id, userId: user.id, action: 'admin.bootstrap.user.create' } });

@@ -27,6 +27,7 @@ model User {
   name          String
   email         String   @unique
   emailVerified Boolean  @default(false)
+  isSystemAdmin Boolean  @default(false)
   image         String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
@@ -36,18 +37,21 @@ model User {
   memberships    OrganizationMember[]
   auditLogs      AuditLog[]
   addedInstances ControlaiInstance[]
+  createdDeviceTypes        DeviceType[]        @relation("DeviceTypeCreatedBy")
+  createdDeviceTypeVersions DeviceTypeVersion[] @relation("DeviceTypeVersionCreatedBy")
 }
 
 model Session {
-  id        String   @id @default(cuid())
-  expiresAt DateTime
-  token     String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  ipAddress String?
-  userAgent String?
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                   String   @id @default(cuid())
+  expiresAt            DateTime
+  token                String   @unique
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  ipAddress            String?
+  userAgent            String?
+  userId               String
+  activeOrganizationId String?
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Account {
@@ -357,6 +361,55 @@ enum IncomingDeviceStatus {
   PINNED
 }
 
+enum DeviceTypeSource {
+  BUILTIN
+  ADMIN_EDITED
+  CUSTOM
+}
+
+enum DeviceTypeCategory {
+  SENSOR
+  GATEWAY
+  BROKER
+  INGEST
+  TSDB
+  MONITORING
+}
+
+model DeviceType {
+  id              String             @id @default(cuid())
+  source          DeviceTypeSource
+  category        DeviceTypeCategory
+  displayName     String
+  manufacturer    String
+  model           String
+  tags            String[]
+  currentVersion  String
+  deletedAt       DateTime?
+  createdByUserId String?
+  createdByUser   User?              @relation("DeviceTypeCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  versions        DeviceTypeVersion[]
+
+  @@index([tags], type: Gin)
+  @@index([category, deletedAt])
+}
+
+model DeviceTypeVersion {
+  deviceTypeId     String
+  version          String
+  manifest         Json
+  isBreaking       Boolean    @default(false)
+  changeNote       String?
+  createdByUserId  String?
+  createdByUser    User?      @relation("DeviceTypeVersionCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime   @default(now())
+  deviceType       DeviceType @relation(fields: [deviceTypeId], references: [id], onDelete: Cascade)
+
+  @@id([deviceTypeId, version])
+}
+
 model Device {
   deviceKey             String                  @id @default(cuid())
   siteId                String                  @map("siteGroupId")
@@ -365,6 +418,7 @@ model Device {
   brokerId              String?                 @map("siteId")
   broker                Broker?                 @relation(fields: [brokerId], references: [id], onDelete: SetNull)
   deviceTypeId          String
+  deviceTypePinnedVersion String               @default("")
   registrationState     DeviceRegistrationState @default(UNREGISTERED)
   shadowUuid            String
   realUuid              String?
@@ -435,6 +489,11 @@ model Gateway {
   desiredState                String    @default("stopped") // 'stopped' | 'running'
   lastStatus                  String    @default("stopped") // last reported runtime status
   lastError                   String?
+  // True ONLY for the bootstrapped "System Root Listener" gateway that owns
+  // the cloud broker connection. UI renders a 시스템 루트 badge and the API
+  // refuses `gateway.delete` for rows where this is true. Migrating
+  // 20260601040000_add_gateway_is_system_root backfills it by label.
+  isSystemRoot                Boolean   @default(false)
   deviceKey                   String?   @unique
   device                      Device?   @relation(fields: [deviceKey], references: [deviceKey], onDelete: SetNull)
   simulationDesired           Boolean   @default(false)

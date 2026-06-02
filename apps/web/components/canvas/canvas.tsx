@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { toast } from 'sonner';
 import { useCanvasStore } from '@/stores/canvas-store';
-import { validateConnection, LEGACY_TYPE_MAP } from '@controlai-web/shared-types';
+import { validateConnection } from '@controlai-web/shared-types';
 import DeviceNode from './nodes/device-node';
 import OrphanNode from './nodes/orphan-node';
 import { NodePalette } from './node-palette';
@@ -95,6 +95,13 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     getDeviceByCanvasNodeId,
   } = useCanvasStore();
   const trpcUtils = trpc.useUtils();
+  trpc.stream.deviceTypeOnChanged.useSubscription(undefined, {
+    onData: () => {
+      void trpcUtils.deviceType.list.invalidate();
+      void trpcUtils.deviceType.get.invalidate();
+      void trpcUtils.deviceType.allKnownTags.invalidate();
+    },
+  });
 
   // Load initial config — narrow type to avoid TS2589 deep inference in useEffect deps
   const { data: rawNodeConfig } = trpc.nodeConfig.load.useQuery({ orgId, siteGroupId });
@@ -221,16 +228,14 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     (event: React.DragEvent) => {
       event.preventDefault();
       const deviceTypeId = event.dataTransfer.getData('application/reactflow-devicetypeid');
-      const legacyType = event.dataTransfer.getData('application/reactflow-nodetype') as keyof typeof LEGACY_TYPE_MAP;
-      const resolved = deviceTypeId || LEGACY_TYPE_MAP[legacyType];
-      if (!resolved) return toast.error('Unknown dropped node type');
+      if (!deviceTypeId) return toast.error('Unknown dropped node type');
 
       const position = screenToFlowPosition({
         x: event.clientX,
         y: event.clientY,
       });
 
-      addNode(resolved, position);
+      addNode(deviceTypeId, position);
     },
     [screenToFlowPosition, addNode],
   );

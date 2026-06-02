@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { assertKnownDeviceType, LEGACY_TYPE_MAP } from '@controlai-web/shared-types';
+import { assertKnownDeviceType } from '@controlai-web/shared-types';
 import { z } from 'zod';
 import { createDeviceInternal, deleteDeviceInternal } from '../lib/device-internal';
 import { router, orgProcedure } from '../trpc';
@@ -22,33 +22,57 @@ export const nodeConfigRouter = router({
         where: { siteId: input.siteGroupId, isActive: true },
         orderBy: { version: 'desc' },
       });
-      if (active) {
-        const nodes = (active.nodes as unknown[]).map((node) => {
-          const parsedNode = z
-            .object({
-              type: z.string().optional(),
-              data: z.record(z.string(), z.unknown()).optional(),
-            })
-            .passthrough()
-            .parse(node);
-          if (parsedNode.data?.deviceTypeId) return node;
-          if (!parsedNode.type || !(parsedNode.type in LEGACY_TYPE_MAP)) return node;
-          return {
-            ...parsedNode,
-            data: {
-              ...(parsedNode.data ?? {}),
-              deviceTypeId: LEGACY_TYPE_MAP[parsedNode.type as keyof typeof LEGACY_TYPE_MAP],
-            },
-          };
-        });
-        return { ...active, nodes };
-      }
-
-      const latest = await ctx.prisma.nodeConfig.findFirst({
+      const target = active ?? (await ctx.prisma.nodeConfig.findFirst({
         where: { siteId: input.siteGroupId },
         orderBy: { version: 'desc' },
+      }));
+      if (!target) return null;
+
+      const nodes = ((target.nodes as unknown[]) ?? []) as Array<{ id?: string; data?: { deviceTypeId?: string; deviceTypeVersion?: string } } & Record<string, unknown>>;
+      const missingVersionTypeIds = Array.from(
+        new Set(
+          nodes
+            .filter((node) => node.data?.deviceTypeId && !node.data?.deviceTypeVersion)
+            .map((node) => node.data?.deviceTypeId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+
+      if (missingVersionTypeIds.length === 0) {
+        return { ...target, isDirty: false, warnings: [] };
+      }
+
+      const rows = await ctx.prisma.deviceType.findMany({
+        where: { id: { in: missingVersionTypeIds } },
+        select: { id: true, currentVersion: true },
       });
-      return latest ?? null;
+      const versionByTypeId = new Map(rows.map((row) => [row.id, row.currentVersion]));
+      const warnings: Array<{ code: 'NODE_PINNED_TO_UNKNOWN_VERSION'; nodeId?: string; deviceTypeId: string }> = [];
+      let touched = false;
+      const backfilledNodes = nodes.map((node) => {
+        const deviceTypeId = node.data?.deviceTypeId;
+        if (!deviceTypeId || node.data?.deviceTypeVersion) return node;
+        const currentVersion = versionByTypeId.get(deviceTypeId);
+        if (!currentVersion) {
+          warnings.push({ code: 'NODE_PINNED_TO_UNKNOWN_VERSION', nodeId: node.id, deviceTypeId });
+          return node;
+        }
+        touched = true;
+        return {
+          ...node,
+          data: {
+            ...(node.data ?? {}),
+            deviceTypeVersion: currentVersion,
+          },
+        };
+      });
+
+      return {
+        ...target,
+        nodes: backfilledNodes,
+        isDirty: touched,
+        warnings,
+      };
     }),
 
   /**
@@ -74,7 +98,12 @@ export const nodeConfigRouter = router({
       for (const node of input.nodes) {
         const parsedNode = z
           .object({
-            data: z.object({ deviceTypeId: z.string().optional() }).optional(),
+            data: z
+              .object({
+                deviceTypeId: z.string().optional(),
+                deviceTypeVersion: z.string().optional(),
+              })
+              .optional(),
           })
           .passthrough()
           .parse(node);
@@ -83,7 +112,29 @@ export const nodeConfigRouter = router({
         try {
           assertKnownDeviceType(deviceTypeId);
         } catch {
-          throw new TRPCError({ code: 'BAD_REQUEST', message: `Unknown device-type: ${deviceTypeId}` });
+          const pinnedVersion = parsedNode.data?.deviceTypeVersion;
+          if (!pinnedVersion) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: `Unknown device-type: ${deviceTypeId}` });
+          }
+          const deletedType = await ctx.prisma.deviceType.findFirst({
+            where: { id: deviceTypeId, deletedAt: { not: null } },
+            select: { id: true },
+          });
+          if (!deletedType) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: `Unknown device-type: ${deviceTypeId}` });
+          }
+          const versionRow = await ctx.prisma.deviceTypeVersion.findUnique({
+            where: {
+              deviceTypeId_version: {
+                deviceTypeId,
+                version: pinnedVersion,
+              },
+            },
+            select: { version: true },
+          });
+          if (!versionRow) {
+            throw new TRPCError({ code: 'BAD_REQUEST', message: `Unknown device-type: ${deviceTypeId}@${pinnedVersion}` });
+          }
         }
       }
 

@@ -1,6 +1,6 @@
 import pino from 'pino';
 import { prisma } from '@controlai-web/db';
-import { reconcileSiteGroup, ensureAllGatewayListeners } from './manager.js';
+import { reconcileSiteGroup, ensureAllGatewayListeners, startGatewayListenerWatchdog } from './manager.js';
 
 // siteGroup token preserved for wire-compat — see openspec/changes/restructure-site-hierarchy/design.md Decision 6
 
@@ -24,6 +24,10 @@ export async function reconcileOnBoot(): Promise<void> {
   } catch (err) {
     logger.error({ err }, 'Failed to establish gateway listeners');
   }
+
+  // (1b) Watchdog — auto-attach listeners when new Gateway rows appear (e.g.
+  // canvas-apply just materialized one) without needing a sim restart.
+  startGatewayListenerWatchdog(Number(process.env.SIM_LISTENER_WATCHDOG_MS ?? '10000'));
 
   // (2) Active publishing only where requested.
   const groups = await prisma.device.groupBy({

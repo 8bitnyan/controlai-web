@@ -87,14 +87,29 @@ export async function getBrokerConfig(siteId: string): Promise<BrokerConfig | nu
     }
   }
 
+  // `Broker.mqttCert` / `Broker.mqttKey` are stored AES-256-GCM encrypted
+  // (see systemDefaults.rotateBoardCert → encryptToken). mqtt.js needs raw
+  // PEM, so decrypt here before handing them off.
+  let clientCertPem: string;
+  let clientKeyPem: string;
+  try {
+    clientCertPem = decryptToken(resolved.mqttCert);
+    clientKeyPem = decryptToken(resolved.mqttKey);
+  } catch (err) {
+    console.warn(
+      `[broker-registry] cert decryption failed for pool ${poolId} (${err instanceof Error ? err.message : String(err)})`,
+    );
+    return null;
+  }
+
   const config: BrokerConfig = {
     url: brokerUrl,
     host,
     port: mqttPort,
     servername: resolved.tlsServername,
     caCert,
-    clientCert: resolved.mqttCert,
-    clientKey: resolved.mqttKey,
+    clientCert: clientCertPem,
+    clientKey: clientKeyPem,
   };
 
   brokerConfigCache.set(poolId, { value: config, cachedAt: Date.now() });

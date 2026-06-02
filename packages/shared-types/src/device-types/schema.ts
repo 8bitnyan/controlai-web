@@ -1,15 +1,30 @@
 import { z } from 'zod';
 import { PortType } from './port-types';
-import { ProtocolFamily } from './protocol-families';
 
 export const Category = z.enum(['sensor', 'gateway', 'broker', 'ingest', 'tsdb', 'monitoring']);
+const PortTagSchema = z.string().regex(/^[a-z][a-z0-9-]*$/);
 
 export const DevicePortSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  labelI18n: z.record(z.string()).optional(),
   direction: z.enum(['in', 'out', 'bidir']),
   portType: PortType,
   maxCount: z.number().int().positive(),
-  acceptsProtocols: z.array(ProtocolFamily),
+  provides: z.array(PortTagSchema).default([]),
+  accepts: z.array(PortTagSchema).default([]),
+  /**
+   * Physical multiplicity: how many identical handles to render on the node.
+   * Example: a daejak board with 8 RS485 connectors → set count=8. Editor surfaces ONE row,
+   * canvas expands to 8 handles with ids `${id}-1`..`${id}-N`.
+   * Default 1 (single handle, id stays as-is for backward compat).
+   */
+  count: z.number().int().min(1).max(64).optional(),
+  /**
+   * Bundled cable: how many adjacent ports a single connection consumes on each end.
+   * Example: a ribbon cable that uses 4 RS485 lines simultaneously → bundleSize=4.
+   * Edge metadata records the range; visual edge is rendered thicker. Default 1 (single-port edges).
+   */
+  bundleSize: z.number().int().min(1).max(16).optional(),
 });
 
 export const DefaultSignalSchema = z.object({
@@ -23,6 +38,7 @@ export const DeviceTypeSchema = z
   .object({
     id: z.string().regex(/^[a-z][a-z0-9-]*$/),
     displayName: z.string().min(1),
+    displayNameI18n: z.record(z.string()).optional(),
     manufacturer: z.string().min(1),
     model: z.string().min(1),
     category: Category,
@@ -65,6 +81,11 @@ export const DeviceTypeSchema = z
         ctx.addIssue({ code: 'custom', path: ['ports'], message: `duplicate port id: ${port.id}` });
       }
       seen.add(port.id);
+      const pCount = port.count ?? 1;
+      const pBundle = port.bundleSize ?? 1;
+      if (pBundle > pCount) {
+        ctx.addIssue({ code: 'custom', path: ['ports'], message: `port ${port.id}: bundleSize (${pBundle}) cannot exceed count (${pCount})` });
+      }
     }
 
     if (m.defaultSignal && m.defaultSignal.rateMs < m.constraints.minIntervalMs) {
@@ -77,13 +98,12 @@ export const DeviceTypeSchema = z
 
     if (m.category === 'sensor') {
       if (!m.defaultSignal) ctx.addIssue({ code: 'custom', path: ['defaultSignal'], message: 'sensor requires defaultSignal' });
-      if (m.ports.some((p) => p.direction !== 'out')) ctx.addIssue({ code: 'custom', path: ['ports'], message: 'sensor ports must be direction:out' });
     }
 
     if (m.category === 'broker') {
-      const mqtt = m.ports.filter((p) => p.portType === 'mqtt-topic');
-      if (mqtt.length !== 1) {
-        ctx.addIssue({ code: 'custom', path: ['ports'], message: `broker requires exactly one mqtt-topic port, got ${mqtt.length}` });
+      const mqttProvides = m.ports.filter((p) => p.provides.includes('mqtt-stream'));
+      if (mqttProvides.length < 1) {
+        ctx.addIssue({ code: 'custom', path: ['ports'], message: 'broker requires at least one port that provides mqtt-stream' });
       }
       if (m.defaultSignal) ctx.addIssue({ code: 'custom', path: ['defaultSignal'], message: 'broker forbids defaultSignal' });
     }
@@ -96,7 +116,6 @@ export const DeviceTypeSchema = z
     }
 
     if (m.category === 'ingest' || m.category === 'tsdb' || m.category === 'monitoring') {
-      if (m.ports.length > 0) ctx.addIssue({ code: 'custom', path: ['ports'], message: `${m.category} forbids ports` });
       if (m.defaultSignal) ctx.addIssue({ code: 'custom', path: ['defaultSignal'], message: `${m.category} forbids defaultSignal` });
     }
   });

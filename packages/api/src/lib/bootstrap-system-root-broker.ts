@@ -85,6 +85,13 @@ export async function bootstrapSystemRootBroker(
       select: { id: true },
     });
 
+    // Keep any existing "System Root Listener" gateway in this SiteGroup
+    // flagged so the badge/non-deletable invariant survives reseeds.
+    await tx.gateway.updateMany({
+      where: { siteId: site.id, label: 'System Root Listener' },
+      data: { isSystemRoot: true },
+    });
+
     return { brokerId: broker.id, bootstrapped: true };
   });
 }

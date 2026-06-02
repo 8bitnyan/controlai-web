@@ -41,18 +41,24 @@ export default async function AppLayout({
   const orgs = memberships.map((m) => m.org);
   const firstOrg = orgs[0]!;
 
-  const projects = await prisma.project.findMany({
-    where: { orgId: firstOrg.id },
-    orderBy: { createdAt: 'asc' },
-    select: { id: true, name: true },
-  });
+  const [projects, sysAdminUser] = await Promise.all([
+    prisma.project.findMany({
+      where: { orgId: firstOrg.id },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, name: true },
+    }),
+    prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: { isSystemAdmin: true },
+    }),
+  ]);
 
   return (
     <AppShell
       currentOrg={firstOrg}
       orgs={orgs}
       projects={projects}
-      isSystemAdmin={firstOrg.isSystemAdmin ?? false}
+      isSystemAdmin={sysAdminUser?.isSystemAdmin ?? false}
     >
       {children}
     </AppShell>

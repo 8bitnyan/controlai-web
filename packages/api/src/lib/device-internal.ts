@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { assertKnownDeviceType } from '@controlai-web/shared-types';
+import { assertKnownDeviceType, getDeviceType } from '@controlai-web/shared-types';
 import type { Device, PrismaClient, Prisma } from '@controlai-web/db';
 import { writeAudit } from './audit-writer';
 
@@ -46,10 +46,13 @@ export async function createDeviceInternal(
   }
 
   const row = await db.device.create({
+    
     data: {
       siteId: args.siteId,
       canvasNodeId: args.canvasNodeId,
       deviceTypeId: args.deviceTypeId,
+      deviceTypePinnedVersion:
+        (getDeviceType(args.deviceTypeId) as { currentVersion?: string } | undefined)?.currentVersion ?? '',
       parentDeviceKey: args.parentDeviceKey ?? null,
       config: (args.config ?? {}) as Prisma.InputJsonValue,
       portBindings: args.portBindings,

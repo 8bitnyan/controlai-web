@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { defaultNodeData, LEGACY_TYPE_MAP } from '../default-data';
+import { defaultNodeData } from '../default-data';
 import { __resetRegistryForTests, registerDeviceType } from '../registry';
 
 describe('defaultNodeData', () => {
@@ -12,7 +12,7 @@ describe('defaultNodeData', () => {
     });
     registerDeviceType({
       id: 'core-generic-gateway', displayName: 'Gateway', manufacturer: 'Core', model: 'G1', category: 'gateway', firmwareTypeIds: [],
-      ports: [{ id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, acceptsProtocols: ['modbus-rtu'] }],
+      ports: [{ id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] }],
       visual: { iconRef: 'router', accentColor: '#3b82f6' }, datasheet: {}, registrationHints: {}, constraints: { minIntervalMs: 100 },
     });
   });
@@ -41,14 +41,4 @@ describe('defaultNodeData', () => {
     });
   });
 
-  it('legacy map has canonical ids', () => {
-    expect(LEGACY_TYPE_MAP).toEqual({
-      sensor: 'core-generic-sensor',
-      gateway: 'core-generic-gateway',
-      broker: 'core-generic-broker',
-      ingest: 'core-generic-ingest',
-      timescaledb: 'core-generic-tsdb',
-      monitoring: 'core-generic-monitoring',
-    });
-  });
 });

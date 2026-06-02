@@ -7,7 +7,7 @@ registerDeviceType({
   model: 'GEN-VIB-TILT-STANDALONE',
   category: 'sensor',
   visual: { iconRef: 'activity', accentColor: '#f59e0b' },
-  ports: [{ id: 'upstream', direction: 'out', portType: 'rs485-bus', maxCount: 1, acceptsProtocols: ['modbus-rtu', 'rs485-serial-generic'] }],
+  ports: [{ id: 'upstream', direction: 'out', portType: 'rs485-bus', maxCount: 1, provides: ['rs485-uplink'], accepts: [] }],
   defaultSignal: { rateMs: 1000, format: 'json', units: 'g/deg', range: { min: 0, max: 180 } },
   constraints: { minIntervalMs: 100 },
 });

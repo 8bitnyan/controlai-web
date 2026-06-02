@@ -1,54 +1,71 @@
-import { DeviceType, DeviceTypeSchema } from './schema';
-import { ProtocolFamily } from './protocol-families';
-
-const registry = new Map<string, DeviceType>();
-const registrationCallSite = new Map<string, string>();
-
-function captureCaller(): string {
-  const stack = new Error().stack ?? '';
-  const lines = stack.split('\n');
-  return lines[3]?.trim() ?? '<unknown>';
-}
-
-function inferSensorOutProtocols(manifest: DeviceType): ProtocolFamily[] {
-  if (manifest.defaultSignal?.format === 'binary') return ['analog-4-20ma'];
-  return ['modbus-rtu', 'rs485-serial-generic'];
-}
-
-function sourceOutProtocols(source: DeviceType): ProtocolFamily[] {
-  if (source.category === 'sensor' && source.ports.length === 0) return inferSensorOutProtocols(source);
-  return source.ports.flatMap((p) => p.acceptsProtocols);
-}
-
-export function registerDeviceType(manifest: unknown): void {
-  const parsed = DeviceTypeSchema.parse(manifest);
-  if (registry.has(parsed.id)) {
-    throw new Error(`Duplicate device-type id: ${parsed.id}. First registration: ${registrationCallSite.get(parsed.id)}`);
-  }
-  registry.set(parsed.id, parsed);
-  registrationCallSite.set(parsed.id, captureCaller());
-}
-
-export function getDeviceType(deviceTypeId: string): DeviceType | undefined {
-  return registry.get(deviceTypeId);
-}
-
-export function listDeviceTypes({ category }: { category?: DeviceType['category'] } = {}): DeviceType[] {
-  const all = Array.from(registry.values());
-  return category ? all.filter((m) => m.category === category) : all;
-}
-
-export function assertKnownDeviceType(deviceTypeId: string): void {
-  if (!registry.has(deviceTypeId)) {
-    const error = new Error(`Unknown device type: ${deviceTypeId}`) as Error & { code?: string };
-    error.code = 'UNKNOWN_DEVICE_TYPE';
-    throw error;
-  }
-}
+import { DeviceType } from './schema';
+import { __resetCodeRegistryForTests, listDeviceTypesFromCode, registerDeviceType as registerCodeDeviceType } from './code-registry';
+import { assertKnownDeviceType, clearRuntimeRegistry, getDeviceType, injectImplicitPipelinePorts, listDeviceTypes, registerRuntimeDeviceType, seedRuntimeFromCode } from './runtime-registry';
 
 export type ConnectionValidationResult =
   | { ok: true }
-  | { ok: false; code: 'UNKNOWN_DEVICE_TYPE' | 'INVALID_CATEGORY_PAIR' | 'PROTOCOL_MISMATCH' | 'CAPACITY_EXCEEDED'; reason: string };
+  | { ok: false; code: 'UNKNOWN_DEVICE_TYPE' | 'INVALID_CATEGORY_PAIR' | 'PROTOCOL_MISMATCH' | 'CAPACITY_EXCEEDED' | 'TAG_MISMATCH' | 'DIRECTION_MISMATCH'; reason: string };
+
+function validateConnectionViaTags(input: {
+  sourceId: string;
+  sourcePortId?: string;
+  sourceCurrentChildren: number;
+  targetId: string;
+  targetPortId?: string;
+  targetCurrentParents: number;
+}): ConnectionValidationResult {
+  const source = getDeviceType(input.sourceId);
+  const target = getDeviceType(input.targetId);
+  if (!source || !target) {
+    return { ok: false, code: 'UNKNOWN_DEVICE_TYPE', reason: `Unknown device type in connection: source=${input.sourceId}, target=${input.targetId}` };
+  }
+
+  const directionOk = (sourceDirection: 'in' | 'out' | 'bidir', targetDirection: 'in' | 'out' | 'bidir') =>
+    (sourceDirection === 'out' && targetDirection === 'in')
+    || (sourceDirection === 'bidir' && ['in', 'out', 'bidir'].includes(targetDirection))
+    || (targetDirection === 'bidir' && ['in', 'out'].includes(sourceDirection));
+
+  const sourcePorts = input.sourcePortId ? source.ports.filter((p) => p.id === input.sourcePortId) : source.ports;
+  const targetPorts = input.targetPortId ? target.ports.filter((p) => p.id === input.targetPortId) : target.ports;
+
+  const canMatch = (sourcePort: DeviceType['ports'][number], targetPort: DeviceType['ports'][number]) => {
+    if (!directionOk(sourcePort.direction, targetPort.direction)) return { ok: false as const, reason: 'direction' };
+    const sourceProvides = sourcePort.provides;
+    const targetAccepts = targetPort.accepts;
+    const hasTagMatch = sourceProvides.includes('*') || targetAccepts.includes('*') || sourceProvides.some((tag) => targetAccepts.includes(tag));
+    if (!hasTagMatch) return { ok: false as const, reason: 'tag' };
+    if (input.sourceCurrentChildren + 1 > sourcePort.maxCount || input.targetCurrentParents + 1 > targetPort.maxCount) return { ok: false as const, reason: 'capacity' };
+    return { ok: true as const };
+  };
+
+  if (sourcePorts.length === 0 || targetPorts.length === 0) {
+    return { ok: false, code: 'PROTOCOL_MISMATCH', reason: 'Specified source/target port was not found' };
+  }
+
+  let sawDirectionMismatch = false;
+  let sawCapacityExceeded = false;
+  let sawTagMismatch = false;
+  for (const sp of sourcePorts) {
+    for (const tp of targetPorts) {
+      const result = canMatch(sp, tp);
+      if (result.ok) return { ok: true };
+      if (result.reason === 'direction') sawDirectionMismatch = true;
+      if (result.reason === 'capacity') sawCapacityExceeded = true;
+      if (result.reason === 'tag') sawTagMismatch = true;
+    }
+  }
+
+  if (sawCapacityExceeded) {
+    return { ok: false, code: 'CAPACITY_EXCEEDED', reason: 'Port capacity exceeded' };
+  }
+  if (sawDirectionMismatch && input.targetPortId) {
+    return { ok: false, code: 'DIRECTION_MISMATCH', reason: 'Illegal direction pairing' };
+  }
+  if (input.targetPortId) {
+    return { ok: false, code: sawTagMismatch ? 'TAG_MISMATCH' : 'PROTOCOL_MISMATCH', reason: 'Target port does not accept source tags/protocols' };
+  }
+  return { ok: false, code: 'INVALID_CATEGORY_PAIR', reason: `No shared tags between ${source.id} and ${target.id}` };
+}
 
 export function validateConnection(input: {
   sourceId: string;
@@ -58,51 +75,19 @@ export function validateConnection(input: {
   targetPortId?: string;
   targetCurrentParents: number;
 }): ConnectionValidationResult {
-  const source = registry.get(input.sourceId);
-  const target = registry.get(input.targetId);
+  return validateConnectionViaTags(input);
+}
 
-  if (!source || !target) {
-    return { ok: false, code: 'UNKNOWN_DEVICE_TYPE', reason: `Unknown device type in connection: source=${input.sourceId}, target=${input.targetId}` };
-  }
-
-  // Canonical pipeline middleware (broker → ingest → tsdb → monitoring) is port-less by schema.
-  // Allow these edges unconditionally — the categories themselves define the topology.
-  const PIPELINE_EDGES = new Set([
-    'broker:ingest',
-    'ingest:tsdb',
-    'tsdb:monitoring',
-    'gateway:broker',
-  ]);
-  if (PIPELINE_EDGES.has(`${source.category}:${target.category}`)) {
-    return { ok: true };
-  }
-
-  const outProtocols = sourceOutProtocols(source);
-  const targetPort = input.targetPortId ? target.ports.find((p) => p.id === input.targetPortId) : undefined;
-  const targetProtocolsAny = target.ports.flatMap((p) => p.acceptsProtocols);
-  const hasSharedProtocol = outProtocols.some((p) => targetProtocolsAny.includes(p));
-
-  if (!hasSharedProtocol) {
-    return { ok: false, code: 'INVALID_CATEGORY_PAIR', reason: `No shared protocol families between ${source.id} and ${target.id}` };
-  }
-
-  if (input.targetPortId && (!targetPort || !targetPort.acceptsProtocols.some((p) => outProtocols.includes(p)))) {
-    return { ok: false, code: 'PROTOCOL_MISMATCH', reason: `Target port ${input.targetPortId} does not accept source protocols` };
-  }
-
-  const sourcePort = input.sourcePortId ? source.ports.find((p) => p.id === input.sourcePortId) : undefined;
-  if (sourcePort && input.sourceCurrentChildren + 1 > sourcePort.maxCount) {
-    return { ok: false, code: 'CAPACITY_EXCEEDED', reason: `Source port ${sourcePort.id} capacity exceeded` };
-  }
-  if (targetPort && input.targetCurrentParents + 1 > targetPort.maxCount) {
-    return { ok: false, code: 'CAPACITY_EXCEEDED', reason: `Target port ${targetPort.id} capacity exceeded` };
-  }
-
-  return { ok: true };
+export function registerDeviceType(manifest: unknown): void {
+  registerCodeDeviceType(manifest);
+  const last = listDeviceTypesFromCode().at(-1);
+  if (last) registerRuntimeDeviceType(injectImplicitPipelinePorts(last));
 }
 
 /** test-only helper */
 export function __resetRegistryForTests(): void {
-  registry.clear();
-  registrationCallSite.clear();
+  clearRuntimeRegistry();
+  __resetCodeRegistryForTests();
 }
+
+export { getDeviceType, listDeviceTypes, assertKnownDeviceType, injectImplicitPipelinePorts, seedRuntimeFromCode };

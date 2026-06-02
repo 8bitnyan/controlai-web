@@ -82,6 +82,9 @@ const runtimes = new Map<string, GatewayRuntime>();
  * down first to free up subscriber bookkeeping; `stopGateway` restarts it.
  */
 const listeners = new Map<string, MqttClient>();
+/** Map<gatewayId, consecutiveErrorCount> — used by the watchdog to detect
+ *  listeners stuck retrying with stale creds and force-reload them. */
+const listenerErrorCounts = new Map<string, number>();
 
 function getBucket(siteGroupId: string): TokenBucket {
   // preserved for wire-compat — see design.md Decision 6
@@ -401,6 +404,7 @@ export async function ensureGatewayListener(gatewayId: string): Promise<void> {
   listeners.set(gatewayId, client);
 
   client.on('connect', () => {
+    listenerErrorCounts.delete(gatewayId);
     logger.info({ gatewayId, listenerClientId, inboundTopic }, 'Listener connected');
     client.subscribe(inboundTopic, { qos: 0 }, (err) => {
       if (err) logger.warn({ gatewayId, err: err.message }, 'Listener subscribe failed');
@@ -423,6 +427,7 @@ export async function ensureGatewayListener(gatewayId: string): Promise<void> {
 
   client.on('error', (err) => {
     logger.error({ gatewayId, err: err.message }, 'Listener error');
+    listenerErrorCounts.set(gatewayId, (listenerErrorCounts.get(gatewayId) ?? 0) + 1);
   });
 
   client.on('close', () => {
@@ -443,6 +448,15 @@ export function stopGatewayListener(gatewayId: string): void {
 }
 
 /**
+ * Force-recreate a listener with freshly-loaded creds (use after Gateway row
+ * cert rotation, endpoint change, etc.). Internally just stop + ensure.
+ */
+export async function reloadGatewayListener(gatewayId: string): Promise<void> {
+  stopGatewayListener(gatewayId);
+  await ensureGatewayListener(gatewayId);
+}
+
+/**
  * Open listeners for every Gateway row in the database. Safe to call on boot
  * and whenever the Gateway roster changes (e.g. after `gateway.create` /
  * `gateway.delete`). Idempotent per-gateway.
@@ -458,6 +472,52 @@ export async function ensureAllGatewayListeners(): Promise<void> {
       logger.warn({ gatewayId: id, err }, 'ensureAllGatewayListeners: per-gateway error');
     }
   }
+}
+
+/**
+ * Self-healing watchdog: every `intervalMs` poll the DB for new Gateway rows
+ * (e.g. just-materialized by canvas-apply) and ensure a listener exists. Also
+ * tears down listeners whose Gateway rows were deleted.
+ *
+ * Cheap (a single `select id from "Gateway"` per tick); idempotent because
+ * `ensureGatewayListener` skips already-connected clients.
+ */
+let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+export function startGatewayListenerWatchdog(intervalMs = 10_000): void {
+  if (watchdogTimer) return;
+  watchdogTimer = setInterval(() => {
+    void (async () => {
+      try {
+        const rows = await prisma.gateway.findMany({ select: { id: true } });
+        const liveIds = new Set(rows.map((r) => r.id));
+        // Attach to anything new.
+        for (const id of liveIds) {
+          if (!listeners.has(id) && !runtimes.has(id)) {
+            await ensureGatewayListener(id);
+          }
+        }
+        // Detach from anything deleted.
+        for (const id of Array.from(listeners.keys())) {
+          if (!liveIds.has(id)) {
+            logger.info({ gatewayId: id }, 'Watchdog: gateway row deleted — closing listener');
+            stopGatewayListener(id);
+          }
+        }
+        // Force-reload listeners that have been failing repeatedly — this
+        // recovers from rotated certs / changed endpoint without a restart.
+        for (const [id, count] of listenerErrorCounts.entries()) {
+          if (count >= 5 && listeners.has(id)) {
+            logger.warn({ gatewayId: id, count }, 'Watchdog: listener stuck — reloading with fresh creds');
+            listenerErrorCounts.delete(id);
+            await reloadGatewayListener(id);
+          }
+        }
+      } catch (err) {
+        logger.warn({ err }, 'Watchdog tick error (continuing)');
+      }
+    })();
+  }, intervalMs);
+  logger.info({ intervalMs }, 'Gateway listener watchdog started');
 }
 
 export async function startGateway(gatewayId: string, sensorsOverride?: SensorConfig[]): Promise<void> {

@@ -21,16 +21,15 @@ describe('device type new manifests', () => {
     }
   });
 
-  it('allows noise meter only under generic sensor input', () => {
-    expect(
-      validateConnection({
-        sourceId: 'core-generic-noise-meter',
-        sourceCurrentChildren: 0,
-        targetId: 'core-generic-sensor-input',
-        targetPortId: 'noise-input',
-        targetCurrentParents: 0,
-      }).ok,
-    ).toBe(true);
+  it('rejects noise meter wiring to out-only sensor-input noise port', () => {
+    const sameDirection = validateConnection({
+      sourceId: 'core-generic-noise-meter',
+      sourceCurrentChildren: 0,
+      targetId: 'core-generic-sensor-input',
+      targetPortId: 'noise-input',
+      targetCurrentParents: 0,
+    });
+    expect(sameDirection.ok).toBe(false);
 
     const rejected = validateConnection({
       sourceId: 'core-generic-noise-meter',
@@ -42,7 +41,7 @@ describe('device type new manifests', () => {
     expect(rejected.ok).toBe(false);
   });
 
-  it('allows tilt-linear self-chaining and gateway parenting', () => {
+  it('allows gateway parenting and rejects out-to-out self-targeting', () => {
     expect(
       validateConnection({
         sourceId: 'core-generic-tilt-linear',
@@ -53,14 +52,13 @@ describe('device type new manifests', () => {
       }).ok,
     ).toBe(true);
 
-    expect(
-      validateConnection({
-        sourceId: 'core-generic-tilt-linear',
-        sourceCurrentChildren: 0,
-        targetId: 'core-generic-tilt-linear',
-        targetPortId: 'upstream',
-        targetCurrentParents: 0,
-      }).ok,
-    ).toBe(true);
+    const selfTarget = validateConnection({
+      sourceId: 'core-generic-tilt-linear',
+      sourceCurrentChildren: 0,
+      targetId: 'core-generic-tilt-linear',
+      targetPortId: 'upstream',
+      targetCurrentParents: 0,
+    });
+    expect(selfTarget.ok).toBe(false);
   });
 });

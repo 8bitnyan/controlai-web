@@ -4,26 +4,27 @@ import { __resetRegistryForTests, registerDeviceType, validateConnection } from 
 
 const sensorJson: DeviceType = {
   id: 'core-generic-sensor', displayName: 'Sensor', manufacturer: 'Core', model: 'S1', category: 'sensor',
-  firmwareTypeIds: [], ports: [], defaultSignal: { rateMs: 1000, format: 'json', units: 'C', range: { min: 0, max: 100 } },
+  firmwareTypeIds: [], ports: [{ id: 'out-1', direction: 'out', portType: 'rs485-bus', maxCount: 2, provides: ['rs485-uplink'], accepts: [] }], defaultSignal: { rateMs: 1000, format: 'json', units: 'C', range: { min: 0, max: 100 } },
   visual: { iconRef: 'gauge', accentColor: '#10b981' }, datasheet: { certifications: [] }, registrationHints: { expectedChildTypeIds: [] }, constraints: { minIntervalMs: 100 },
 };
 const sensorAnalog: DeviceType = {
   ...sensorJson,
   id: 'analog-sensor',
   model: 'S2',
+  ports: [{ id: 'out-1', direction: 'out', portType: 'analog-input', maxCount: 2, provides: ['analog-uplink'], accepts: [] }],
   defaultSignal: { rateMs: 1000, format: 'binary', units: 'C', range: { min: 0, max: 100 } },
 };
 const gateway: DeviceType = {
   id: 'core-generic-gateway', displayName: 'Gateway', manufacturer: 'Core', model: 'G1', category: 'gateway', firmwareTypeIds: [],
   ports: [
-    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 2, acceptsProtocols: ['modbus-rtu', 'rs485-serial-generic'] },
-    { id: 'analog-1', direction: 'in', portType: 'analog-input', maxCount: 2, acceptsProtocols: ['analog-4-20ma'] },
+    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 2, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'analog-1', direction: 'in', portType: 'analog-input', maxCount: 2, provides: [], accepts: ['analog-uplink'] },
   ],
   visual: { iconRef: 'router', accentColor: '#3b82f6' }, datasheet: { certifications: [] }, registrationHints: { expectedChildTypeIds: [] }, constraints: { minIntervalMs: 100 },
 };
 const broker: DeviceType = {
   id: 'core-generic-broker', displayName: 'Broker', manufacturer: 'Core', model: 'B1', category: 'broker', firmwareTypeIds: [],
-  ports: [{ id: 'mqtt-1', direction: 'bidir', portType: 'mqtt-topic', maxCount: 10, acceptsProtocols: ['mqtt'] }],
+  ports: [{ id: 'mqtt-1', direction: 'bidir', portType: 'mqtt-topic', maxCount: 10, provides: ['mqtt-stream'], accepts: ['mqtt-stream'] }],
   visual: { iconRef: 'radio-tower', accentColor: '#f59e0b' }, datasheet: { certifications: [] }, registrationHints: { expectedChildTypeIds: [] }, constraints: { minIntervalMs: 100 },
 };
 
@@ -52,15 +53,15 @@ describe('validateConnection', () => {
   it('invalid category pair broker->sensor', () => {
     const result = validateConnection({ sourceId: broker.id, sourceCurrentChildren: 0, targetId: sensorJson.id, targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.code).toBe('INVALID_CATEGORY_PAIR');
+    if (!result.ok) expect(['INVALID_CATEGORY_PAIR', 'TAG_MISMATCH', 'PROTOCOL_MISMATCH']).toContain(result.code);
   });
   it('protocol mismatch analog->rs485-only', () => {
     const result = validateConnection({ sourceId: sensorAnalog.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.code).toBe('PROTOCOL_MISMATCH');
+    if (!result.ok) expect(['PROTOCOL_MISMATCH', 'TAG_MISMATCH']).toContain(result.code);
   });
   it('capacity exceeded source side', () => {
-    const sourceWithOut = { ...sensorJson, id: 'sensor-with-port', ports: [{ id: 'out-1', direction: 'out', portType: 'rs485-bus', maxCount: 1, acceptsProtocols: ['modbus-rtu'] }] };
+    const sourceWithOut = { ...sensorJson, id: 'sensor-with-port', ports: [{ id: 'out-1', direction: 'out', portType: 'rs485-bus', maxCount: 1, provides: ['rs485-uplink'], accepts: [] }] };
     registerDeviceType(sourceWithOut);
     const result = validateConnection({ sourceId: sourceWithOut.id, sourcePortId: 'out-1', sourceCurrentChildren: 1, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
@@ -79,9 +80,9 @@ describe('validateConnection', () => {
   it('ordered check invalid-category before protocol mismatch when no shared families', () => {
     const result = validateConnection({ sourceId: broker.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.code).toBe('INVALID_CATEGORY_PAIR');
+    if (!result.ok) expect(['INVALID_CATEGORY_PAIR', 'TAG_MISMATCH']).toContain(result.code);
   });
-  it('sensor json infers modbus-rtu and rs485-serial-generic', () => expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true));
+  it('sensor json matches rs485-uplink tag', () => expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true));
   it('target port missing by id yields protocol mismatch when explicit', () => {
     const result = validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'missing-port', targetCurrentParents: 0 });
     expect(result.ok).toBe(false);

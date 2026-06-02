@@ -1,12 +1,12 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * E2E: Connection validation via CONNECTION_MATRIX
+ * E2E: Connection validation via provides/accepts tags
  *
  * Prerequisites: authenticated session, org with a project + siteGroup seeded.
  * Set E2E_CANVAS_URL to the siteGroup canvas route.
  *
- * Covers requirement: "Connection validation via CONNECTION_MATRIX"
+ * Covers requirement: "Connection validation via tag mismatch"
  * Scenario: Invalid connection rejected with toast
  * Scenario: Valid connection accepted
  */
@@ -15,7 +15,7 @@ test.describe('Canvas connection validation', () => {
 
   test.skip(!CANVAS_URL, 'E2E_CANVAS_URL not set — skipping live canvas tests');
 
-  test('invalid connection TimescaleDB → Sensor shows toast and no edge created', async ({ page }) => {
+  test('invalid connection TimescaleDB → Sensor shows tag mismatch toast and no edge created', async ({ page }) => {
     await page.goto(CANVAS_URL!);
 
     const canvas = page.locator('.react-flow__pane');
@@ -44,7 +44,7 @@ test.describe('Canvas connection validation', () => {
     }
 
     // Toast notification should appear
-    await expect(page.getByText(/cannot connect timescaledb.*sensor/i)).toBeVisible({ timeout: 3000 });
+    await expect(page.getByText(/tag mismatch|no compatible tags/i)).toBeVisible({ timeout: 3000 });
 
     // No edges should be present
     const edges = page.locator('.react-flow__edge');

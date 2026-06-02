@@ -36,6 +36,8 @@ export default function OrgSettingsPage() {
   const [activeTab, setActiveTab] = useState<'general' | 'members' | 'danger'>('general');
 
   const { data: members, isLoading: membersLoading } = trpc.org.listMembers.useQuery({ orgId });
+  const { data: orgs } = trpc.org.list.useQuery();
+  const isSystemAdminOrg = Boolean(orgs?.find((membership) => membership.orgId === orgId)?.org.isSystemAdmin);
   const utils = trpc.useUtils();
 
   const updateOrg = trpc.org.update.useMutation({
@@ -99,6 +101,14 @@ export default function OrgSettingsPage() {
             {tab}
           </button>
         ))}
+        {isSystemAdminOrg && (
+          <button
+            onClick={() => router.push(`/orgs/${orgId}/settings/system-defaults`)}
+            className="px-4 py-2 text-sm font-medium transition-colors text-muted-foreground hover:text-foreground"
+          >
+            System Defaults
+          </button>
+        )}
       </div>
 
       {/* General tab */}

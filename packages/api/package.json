@@ -19,8 +19,10 @@
   "dependencies": {
     "@aws-sdk/client-ec2": "^3",
     "@aws-sdk/client-ecs": "^3",
+    "@aws-sdk/client-s3": "^3",
     "@aws-sdk/client-secrets-manager": "^3",
     "@aws-sdk/client-servicediscovery": "^3",
+    "@aws-sdk/s3-request-presigner": "^3",
     "@controlai-web/db": "workspace:*",
     "@controlai-web/runtime-drivers": "workspace:*",
     "@controlai-web/shared-types": "workspace:*",

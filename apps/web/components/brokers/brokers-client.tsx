@@ -80,52 +80,19 @@ export function BrokersClient({ orgId, projectId, siteGroupId, onCreate }: { org
         <tbody>
           {sites.map((site) => {
             const orphan = Boolean(site.canvasNodeId && !nodeIds.has(site.canvasNodeId));
-            const { data: incomingRows } = trpc.incomingDevice.list.useQuery({ orgId, rootBrokerId: site.id, status: ['NEW'], take: 1 });
-            const incomingCount = incomingRows?.length ?? 0;
             return (
-              <tr key={site.id} className="border-b last:border-b-0">
-                <td className="px-3 py-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-medium">
-                    <span>{site.name}</span>
-                    {site.isDefault ? <Badge variant="secondary">기본</Badge> : null}
-                    {site.isSystemRoot ? <Badge variant="default">시스템 루트</Badge> : null}
-                  </div>
-                  {site.parentBrokerId ? (
-                    <div className="text-[11px] text-muted-foreground">← 부모: {brokerNames.get(site.parentBrokerId) ?? '—'}</div>
-                  ) : null}
-                  <div className="text-muted-foreground font-mono">{site.canvasNodeId ?? 'Unbound'}</div>
-                  {orphan && <div className="text-amber-600">Drift: bound node missing from canvas</div>}
-                  {incomingCount > 0 ? (
-                    <Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/brokers/${site.id}/incoming`} className="mt-1 inline-flex">
-                      <Badge variant="default">들어오는: {incomingCount}</Badge>
-                    </Link>
-                  ) : null}
-                </td>
-                <td className="px-3 py-2">{site.brokerKind ?? '—'}</td>
-                <td className="px-3 py-2 text-xs font-mono">{site.controlaiSiteId ?? '—'} {site.controlaiSiteId && <CopyBtn value={site.controlaiSiteId} />}</td>
-                <td className="px-3 py-2 text-xs font-mono">{site.controlaiTenantId ?? '—'} {site.controlaiTenantId && <CopyBtn value={site.controlaiTenantId} />}</td>
-                <td className="px-3 py-2 text-xs font-mono" title={site.tlsServername ?? ''}>{site.tlsServername ? `${site.tlsServername.slice(0, 24)}…` : '—'} {site.tlsServername && <CopyBtn value={site.tlsServername} />}</td>
-                <td className="px-3 py-2"><Badge variant={site.hasMqttCert ? 'default' : 'secondary'}>{site.hasMqttCert ? 'Present' : 'Missing'}</Badge></td>
-                <td className="px-3 py-2 text-right">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild><Button variant="ghost" size="sm"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem disabled>Issue mqtt-bridge cert (Coming soon)</DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => fork.mutate({ brokerId: site.id, orgId })}
-                        disabled={site.isSystemRoot || site.parentBrokerId === null}
-                      >
-                        부모에서 분리 (포크)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => unbind.mutate({ siteId: site.id })}>Detach from canvas</DropdownMenuItem>
-                      {!site.isSystemRoot ? (
-                        <DropdownMenuItem onClick={() => del.mutate({ orgId, siteId: site.id })} disabled={Boolean(site.controlaiTenantId)}>브로커 삭제</DropdownMenuItem>
-                      ) : null}
-                      <DropdownMenuItem asChild><Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}`}>Open in Canvas</Link></DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </td>
-              </tr>
+              <BrokerRow
+                key={site.id}
+                site={site}
+                orphan={orphan}
+                orgId={orgId}
+                projectId={projectId}
+                siteGroupId={siteGroupId}
+                brokerNames={brokerNames}
+                onFork={(brokerId) => fork.mutate({ brokerId, orgId })}
+                onUnbind={(siteId) => unbind.mutate({ siteId })}
+                onDelete={(siteId) => del.mutate({ orgId, siteId })}
+              />
             );
           })}
         </tbody>
@@ -137,4 +104,89 @@ export function BrokersClient({ orgId, projectId, siteGroupId, onCreate }: { org
 
 function CopyBtn({ value }: { value: string }) {
   return <button type="button" className="ml-1 align-middle opacity-70 hover:opacity-100" onClick={() => void navigator.clipboard.writeText(value)}><Copy className="h-3 w-3" /></button>;
+}
+
+type BrokerSite = {
+  id: string;
+  name: string;
+  isDefault?: boolean;
+  isSystemRoot?: boolean;
+  parentBrokerId: string | null;
+  canvasNodeId: string | null;
+  brokerKind: string | null;
+  controlaiSiteId: string | null;
+  controlaiTenantId: string | null;
+  tlsServername: string | null;
+  hasMqttCert: boolean;
+  inherited?: boolean;
+};
+
+function BrokerRow({
+  site,
+  orphan,
+  orgId,
+  projectId,
+  siteGroupId,
+  brokerNames,
+  onFork,
+  onUnbind,
+  onDelete,
+}: {
+  site: BrokerSite;
+  orphan: boolean;
+  orgId: string;
+  projectId: string;
+  siteGroupId: string;
+  brokerNames: Map<string, string>;
+  onFork: (brokerId: string) => void;
+  onUnbind: (siteId: string) => void;
+  onDelete: (siteId: string) => void;
+}) {
+  const { data: incomingRows } = trpc.incomingDevice.list.useQuery({ orgId, rootBrokerId: site.id, status: ['NEW'], take: 1 });
+  const incomingCount = incomingRows?.length ?? 0;
+  return (
+    <tr className="border-b last:border-b-0">
+      <td className="px-3 py-2 text-xs">
+        <div className="flex items-center gap-1.5 font-medium">
+          <span>{site.name}</span>
+          {site.isDefault ? <Badge variant="secondary">기본</Badge> : null}
+          {site.isSystemRoot ? <Badge variant="default">시스템 루트</Badge> : null}
+        </div>
+        {site.parentBrokerId ? (
+          <div className="text-[11px] text-muted-foreground">← 부모: {brokerNames.get(site.parentBrokerId) ?? '—'}</div>
+        ) : null}
+        <div className="text-muted-foreground font-mono">{site.canvasNodeId ?? 'Unbound'}</div>
+        {orphan && <div className="text-amber-600">Drift: bound node missing from canvas</div>}
+        {incomingCount > 0 ? (
+          <Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}/brokers/${site.id}/incoming`} className="mt-1 inline-flex">
+            <Badge variant="default">들어오는: {incomingCount}</Badge>
+          </Link>
+        ) : null}
+      </td>
+      <td className="px-3 py-2">{site.brokerKind ?? '—'}</td>
+      <td className="px-3 py-2 text-xs font-mono">{site.controlaiSiteId ?? '—'} {site.controlaiSiteId && <CopyBtn value={site.controlaiSiteId} />}</td>
+      <td className="px-3 py-2 text-xs font-mono">{site.controlaiTenantId ?? '—'} {site.controlaiTenantId && <CopyBtn value={site.controlaiTenantId} />}</td>
+      <td className="px-3 py-2 text-xs font-mono" title={site.tlsServername ?? ''}>{site.tlsServername ? `${site.tlsServername.slice(0, 24)}…` : '—'} {site.tlsServername && <CopyBtn value={site.tlsServername} />}</td>
+      <td className="px-3 py-2"><Badge variant={site.hasMqttCert ? 'default' : 'secondary'}>{site.hasMqttCert ? 'Present' : 'Missing'}</Badge></td>
+      <td className="px-3 py-2 text-right">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button variant="ghost" size="sm"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem disabled>Issue mqtt-bridge cert (Coming soon)</DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => onFork(site.id)}
+              disabled={site.isSystemRoot || site.parentBrokerId === null}
+            >
+              부모에서 분리 (포크)
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onUnbind(site.id)}>Detach from canvas</DropdownMenuItem>
+            {!site.isSystemRoot ? (
+              <DropdownMenuItem onClick={() => onDelete(site.id)} disabled={Boolean(site.controlaiTenantId)}>브로커 삭제</DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem asChild><Link href={`/orgs/${orgId}/projects/${projectId}/sites/${siteGroupId}`}>Open in Canvas</Link></DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </td>
+    </tr>
+  );
 }

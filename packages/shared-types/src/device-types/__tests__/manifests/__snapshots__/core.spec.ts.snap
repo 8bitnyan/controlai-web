@@ -16,13 +16,16 @@ exports[`core manifests > registers 'core-generic-broker' 1`] = `
   "model": "GEN-BROKER",
   "ports": [
     {
-      "acceptsProtocols": [
-        "mqtt",
+      "accepts": [
+        "mqtt-stream",
       ],
       "direction": "bidir",
       "id": "mqtt-1",
       "maxCount": 1000,
       "portType": "mqtt-topic",
+      "provides": [
+        "mqtt-stream",
+      ],
     },
   ],
   "registrationHints": {
@@ -51,14 +54,14 @@ exports[`core manifests > registers 'core-generic-gateway' 1`] = `
   "model": "GEN-GATEWAY",
   "ports": [
     {
-      "acceptsProtocols": [
-        "modbus-rtu",
-        "rs485-serial-generic",
+      "accepts": [
+        "rs485-uplink",
       ],
       "direction": "in",
       "id": "rs485-1",
       "maxCount": 16,
       "portType": "rs485-bus",
+      "provides": [],
     },
   ],
   "registrationHints": {
@@ -85,7 +88,28 @@ exports[`core manifests > registers 'core-generic-ingest' 1`] = `
   "id": "core-generic-ingest",
   "manufacturer": "ControlAI",
   "model": "GEN-INGEST",
-  "ports": [],
+  "ports": [
+    {
+      "accepts": [
+        "mqtt-stream",
+      ],
+      "direction": "in",
+      "id": "_mqtt_in",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [],
+    },
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "_metric_out",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [
+        "metric-stream",
+      ],
+    },
+  ],
   "registrationHints": {
     "expectedChildTypeIds": [],
   },
@@ -110,7 +134,18 @@ exports[`core manifests > registers 'core-generic-monitoring' 1`] = `
   "id": "core-generic-monitoring",
   "manufacturer": "ControlAI",
   "model": "GEN-MONITOR",
-  "ports": [],
+  "ports": [
+    {
+      "accepts": [
+        "metric-stream",
+      ],
+      "direction": "in",
+      "id": "_metric_in",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [],
+    },
+  ],
   "registrationHints": {
     "expectedChildTypeIds": [],
   },
@@ -169,7 +204,28 @@ exports[`core manifests > registers 'core-generic-tsdb' 1`] = `
   "id": "core-generic-tsdb",
   "manufacturer": "ControlAI",
   "model": "GEN-TSDB",
-  "ports": [],
+  "ports": [
+    {
+      "accepts": [
+        "metric-stream",
+      ],
+      "direction": "in",
+      "id": "_metric_in",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [],
+    },
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "_metric_out",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [
+        "metric-stream",
+      ],
+    },
+  ],
   "registrationHints": {
     "expectedChildTypeIds": [],
   },

@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { assertKnownDeviceType, LEGACY_TYPE_MAP } from '@controlai-web/shared-types';
+import { assertKnownDeviceType } from '@controlai-web/shared-types';
+
+const legacyNodeTypeToDeviceTypeId = {
+  sensor: 'core-generic-sensor',
+  gateway: 'core-generic-gateway',
+  broker: 'core-generic-broker',
+  ingest: 'core-generic-ingest',
+  timescaledb: 'core-generic-tsdb',
+  monitoring: 'core-generic-monitoring',
+} as const;
 
 /**
  * Unit tests for nodeConfig router logic.
@@ -217,12 +226,12 @@ async function simulateLoad(
         .passthrough()
         .parse(node);
       if (parsedNode.data?.deviceTypeId) return node;
-      if (!parsedNode.type || !(parsedNode.type in LEGACY_TYPE_MAP)) return node;
+      if (!parsedNode.type || !(parsedNode.type in legacyNodeTypeToDeviceTypeId)) return node;
       return {
         ...parsedNode,
         data: {
           ...(parsedNode.data ?? {}),
-          deviceTypeId: LEGACY_TYPE_MAP[parsedNode.type as keyof typeof LEGACY_TYPE_MAP],
+          deviceTypeId: legacyNodeTypeToDeviceTypeId[parsedNode.type as keyof typeof legacyNodeTypeToDeviceTypeId],
         },
       };
     });

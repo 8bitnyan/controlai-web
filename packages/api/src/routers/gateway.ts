@@ -87,6 +87,7 @@ function toDTO(row: {
   clientCertPemEnc: string | null;
   clientKeyPemEnc: string | null;
   canvasNodeId?: string | null;
+  isSystemRoot?: boolean | null;
 }): GatewayDTO {
   return {
     id: row.id,
@@ -107,6 +108,7 @@ function toDTO(row: {
     lastStatus: row.lastStatus as GatewayDTO['lastStatus'],
     lastError: row.lastError,
     hasCerts: !!row.rootCaPemEnc && !!row.clientCertPemEnc && !!row.clientKeyPemEnc,
+    isSystemRoot: row.isSystemRoot === true,
   };
 }
 
@@ -364,6 +366,13 @@ export const gatewayRouter = router({
         where: { id: input.gatewayId, site: { project: { orgId: ctx.orgId! } } },
       });
       if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
+
+      if (row.isSystemRoot) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: '시스템 루트 게이트웨이는 삭제할 수 없습니다',
+        });
+      }
 
       // If running, stop first (simulator publishes NDEATH for cbor gateways)
       if (row.lastStatus !== 'stopped') {

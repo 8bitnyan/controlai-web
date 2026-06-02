@@ -20,6 +20,7 @@ const TABS = [
   { label: 'Devices', suffix: '/devices' },
   { label: 'Gateways', suffix: '/gateways' },
   { label: '브로커', suffix: '/brokers' },
+  { label: 'Floor Plans', suffix: '/floor-plans' },
 ] as const;
 
 export default async function SiteGroupLayout({ children, params }: LayoutProps) {

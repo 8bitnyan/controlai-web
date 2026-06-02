@@ -133,6 +133,16 @@ const isOwnerOrAdmin = middleware(async ({ ctx, getRawInput, next }) => {
 
 export const ownerAdminProcedure = t.procedure.use(isOwnerOrAdmin);
 
+const isSystemAdmin = middleware(({ ctx, next }) => {
+  if (!ctx.session?.user) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  if (!(ctx.session.user as { isSystemAdmin?: boolean }).isSystemAdmin) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'System admin access required' });
+  }
+  return next({ ctx: { ...ctx, session: ctx.session, userId: ctx.session.user.id } });
+});
+
+export const systemAdminProcedure = t.procedure.use(isSystemAdmin);
+
 /**
  * Log UNAUTHORIZED / FORBIDDEN errors for audit trail.
  */
