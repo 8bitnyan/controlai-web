@@ -8,20 +8,13 @@ import { TokenBucket } from '@controlai-web/shared-types';
 import { decryptToken } from './crypto.js';
 import type { GatewayDTO, InboundEvent, SensorConfig } from './types.js';
 import { getDeviceType } from '@controlai-web/shared-types';
+import type { GraphNode, GraphEdge, DeviceLite } from './gateway-graph.js';
+import { resolveGatewaySensorGroups } from './gateway-graph.js';
 import { topicFor, encodeNbirth, encodeNdata, encodeNdeath } from './cbor-codec.js';
 import { decode } from 'cbor-x';
 import { createGenerator, type RuntimeGenerator } from './generators/index.js';
 
 // siteGroup token preserved for wire-compat — see openspec/changes/restructure-site-hierarchy/design.md Decision 6
-
-const SENSOR_TYPES = new Set(['temperature', 'pressure', 'humidity', 'vibration']);
-const PATTERNS = new Set(['tilt', 'vibration', 'crack-encoder', 'noise-meter', 'vibrating-wire', 'random-walk', 'random', 'sine']);
-function isSensorType(value: unknown): value is SensorConfig['type'] {
-  return typeof value === 'string' && SENSOR_TYPES.has(value);
-}
-function isPattern(value: unknown): value is NonNullable<SensorConfig['pattern']> {
-  return typeof value === 'string' && PATTERNS.has(value);
-}
 
 export const logger = pino({ name: 'simulator-manager' });
 const reconcileMs = Number(process.env.SIM_RECONCILE_MS ?? '5000');
@@ -310,6 +303,7 @@ async function loadGateway(gatewayId: string): Promise<GatewayDTO & {
     groupId: row.groupId,
     clientId: row.clientId,
     hasCerts: Boolean(row.rootCaPemEnc && row.clientCertPemEnc && row.clientKeyPemEnc),
+    isSystemRoot: row.isSystemRoot,
     sensors: row.sensors as unknown as SensorConfig[],
     jsonTopicTemplate: row.jsonTopicTemplate,
     desiredState: row.desiredState as GatewayDTO['desiredState'],
@@ -772,61 +766,68 @@ export function activeGatewayIds(): string[] {
 
 export async function reconcileSiteGroup(siteGroupId: string): Promise<void> {
   // preserved for wire-compat — see design.md Decision 6
+
+  // Load simulation-desired devices for this site group.
   const devices = await prisma.device.findMany({
     where: { siteId: siteGroupId, simulationDesired: true },
-    include: { children: true },
-    orderBy: { parentDeviceKey: 'asc' },
+    select: { deviceKey: true, canvasNodeId: true, deviceTypeId: true, config: true },
   });
 
-  const byParent = new Map<string | null, typeof devices>();
-  for (const device of devices) {
-    const key = device.parentDeviceKey;
-    const group = byParent.get(key) ?? [];
-    group.push(device);
-    byParent.set(key, group);
-  }
-
-  const parentDevices = byParent.get(null) ?? [];
-  const desiredGatewayIds = new Set<string>();
-  for (const gatewayDevice of parentDevices) {
-    const manifest = getDeviceType(gatewayDevice.deviceTypeId);
-    if (!manifest || manifest.category !== 'gateway') continue;
-    const gateway = await prisma.gateway.findUnique({ where: { deviceKey: gatewayDevice.deviceKey } });
-    if (!gateway) continue;
-    desiredGatewayIds.add(gateway.id);
-    const children = byParent.get(gatewayDevice.deviceKey) ?? [];
-    if (children.length === 0) {
-      logger.warn({ event: 'sim-falling-back-to-jsonb', gatewayId: gateway.id });
-      await startGateway(gateway.id);
-      continue;
+  // Build lookup map by canvasNodeId (gateway-graph resolver is Prisma-free).
+  const devicesByCanvasNodeId = new Map<string, DeviceLite>();
+  for (const d of devices) {
+    if (d.canvasNodeId) {
+      devicesByCanvasNodeId.set(d.canvasNodeId, {
+        deviceKey: d.deviceKey,
+        canvasNodeId: d.canvasNodeId,
+        deviceTypeId: d.deviceTypeId,
+        config: d.config,
+      });
     }
-    const sensors: SensorConfig[] = children.map((child) => {
-      const signal = ((child.config as Record<string, unknown> | null)?.signal ?? {}) as Record<string, unknown>;
-      const manifest = getDeviceType(child.deviceTypeId);
-      const defaults = manifest?.defaultSignal;
-      const sensorType: SensorConfig['type'] = isSensorType(signal.type) ? signal.type : 'temperature';
-      return {
-        id: child.canvasNodeId,
-        label: child.canvasNodeId,
-        unit: typeof signal.unit === 'string' ? signal.unit : defaults?.units ?? 'raw',
-        type: sensorType,
-        pattern: isPattern(signal.pattern) ? signal.pattern : 'random-walk',
-        min: typeof signal.min === 'number' ? signal.min : 0,
-        max: typeof signal.max === 'number' ? signal.max : 100,
-        walkStep: typeof signal.walkStep === 'number' ? signal.walkStep : 1,
-        intervalMs: typeof signal.intervalMs === 'number' ? signal.intervalMs : defaults?.rateMs ?? 1000,
-        deviceTypeId: child.deviceTypeId,
-      };
-    });
-    await startGateway(gateway.id, sensors);
   }
 
+  const desiredGatewayIds = new Set<string>();
+
+  // Load the latest NodeConfig for this site (highest version, any isActive).
+  // reconcileSiteGroup now reads NodeConfig to resolve gateway↔sensor membership
+  // from the canvas graph instead of Device.parentDeviceKey.
+  const nodeConfig = await prisma.nodeConfig.findFirst({
+    where: { siteId: siteGroupId },
+    orderBy: { version: 'desc' },
+  });
+
+  if (!nodeConfig) {
+    // No canvas config at all — simulate nothing; stop any stale runtimes below.
+    logger.warn({ siteGroupId }, 'No NodeConfig found for site group — no gateways will be simulated');
+  } else {
+    // Defensively cast the Json columns to our graph types.
+    // Double-cast via `unknown` because Prisma's JsonValue / JsonArray types
+    // do not overlap structurally with GraphNode[]/GraphEdge[].
+    const nodes = (Array.isArray(nodeConfig.nodes) ? nodeConfig.nodes : []) as unknown as GraphNode[];
+    const edges = (Array.isArray(nodeConfig.edges) ? nodeConfig.edges : []) as unknown as GraphEdge[];
+
+    const groups = resolveGatewaySensorGroups({ nodes, edges, devicesByCanvasNodeId });
+
+    for (const group of groups) {
+      const gateway = await prisma.gateway.findUnique({
+        where: { deviceKey: group.gatewayDeviceKey },
+      });
+      if (!gateway) continue; // not yet provisioned — skip (unchanged behavior)
+      desiredGatewayIds.add(gateway.id);
+      // Pass undefined when there are no sensors so startGateway uses its
+      // existing Gateway.sensors JSONB / NBIRTH-only fallback.
+      await startGateway(gateway.id, group.sensors.length > 0 ? group.sensors : undefined);
+    }
+  }
+
+  // Stop runtimes for this site that are no longer desired.
   for (const runtime of runtimes.values()) {
     if (runtime.siteGroupId === siteGroupId && !desiredGatewayIds.has(runtime.gatewayId)) {
       await stopGateway(runtime.gatewayId);
     }
   }
 
+  // Ensure per-site reconcile loop is running.
   if (!siteGroupLoops.has(siteGroupId)) {
     const loop = setInterval(() => {
       void reconcileSiteGroup(siteGroupId);
