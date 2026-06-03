@@ -21,3 +21,4 @@ export { hydrateRegistryFromDb } from './runtime-registry';
 export * from './port-types';
 export * from './default-data';
 export * from './reserved-tags';
+export * from './categories';

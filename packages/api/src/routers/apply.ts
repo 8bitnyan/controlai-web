@@ -6,14 +6,7 @@ import { callDaemon } from '../lib/daemon-client';
 import { synthesizePlan, type DaemonState } from '../lib/apply-planner';
 import { executeOp, pollReconcilerStatus } from '../lib/apply-executor';
 import type { OpResult } from '@controlai-web/shared-types';
-import { getDeviceType } from '@controlai-web/shared-types';
-
-const INFRA_CATEGORIES = new Set(['broker', 'ingest', 'tsdb', 'monitoring']);
-function isInfraDeviceType(deviceTypeId: string | null | undefined): boolean {
-  if (!deviceTypeId) return false;
-  const m = getDeviceType(deviceTypeId);
-  return !!m && INFRA_CATEGORIES.has(m.category);
-}
+import { getDeviceType, INFRA_CATEGORIES, isInfraDeviceType } from '@controlai-web/shared-types';
 import { encryptToken } from '../lib/crypto';
 import type { Prisma } from '@controlai-web/db';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';

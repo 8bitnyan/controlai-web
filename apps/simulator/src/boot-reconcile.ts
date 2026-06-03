@@ -42,6 +42,9 @@ export async function reconcileOnBoot(): Promise<void> {
     return;
   }
 
+  // reconcileSiteGroup now reads the latest NodeConfig for each site group to
+  // resolve gateway↔sensor membership from the canvas graph rather than from
+  // Device.parentDeviceKey — see openspec/changes/fix-simulator-gateway-graph-resolution.
   logger.info({ count: siteGroupIds.length }, 'Starting publisher reconcile per site group');
 
   for (const siteGroupId of siteGroupIds) {
