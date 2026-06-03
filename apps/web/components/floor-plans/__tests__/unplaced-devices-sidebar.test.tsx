@@ -38,10 +38,32 @@ const devices = [
   makeDevice('key-d', 'node-delta', DeviceRegistrationState.ORPHANED),
 ];
 
+/** Stable deviceTypeLabels map used across tests. All four devices use 'dt-1'. */
+const DEVICE_TYPE_LABELS = new Map([
+  ['dt-1', { displayName: 'Temperature Sensor', category: 'sensor' }],
+]);
+
 describe('UnplacedDevicesSidebar', () => {
-  it('renders all devices when none are placed', () => {
+  it('shows device TYPE displayName as primary label', () => {
     render(
-      <UnplacedDevicesSidebar devices={devices} placedDeviceKeys={new Set()} />,
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
+      />,
+    );
+    // All four devices share dt-1 → 'Temperature Sensor' appears 4 times
+    const labels = screen.getAllByText('Temperature Sensor');
+    expect(labels).toHaveLength(4);
+  });
+
+  it('shows canvasNodeId as secondary label', () => {
+    render(
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
+      />,
     );
     expect(screen.getByText('node-alpha')).toBeInTheDocument();
     expect(screen.getByText('node-beta')).toBeInTheDocument();
@@ -49,11 +71,25 @@ describe('UnplacedDevicesSidebar', () => {
     expect(screen.getByText('node-delta')).toBeInTheDocument();
   });
 
+  it('falls back to deviceTypeId when no label is available', () => {
+    render(
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={new Map()}
+      />,
+    );
+    // Falls back to deviceTypeId 'dt-1' as primary
+    const fallbacks = screen.getAllByText('dt-1');
+    expect(fallbacks).toHaveLength(4);
+  });
+
   it('hides devices whose keys are in placedDeviceKeys (Set)', () => {
     render(
       <UnplacedDevicesSidebar
         devices={devices}
         placedDeviceKeys={new Set(['key-a', 'key-c'])}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
       />,
     );
     expect(screen.queryByText('node-alpha')).not.toBeInTheDocument();
@@ -67,6 +103,7 @@ describe('UnplacedDevicesSidebar', () => {
       <UnplacedDevicesSidebar
         devices={devices}
         placedDeviceKeys={['key-b', 'key-d']}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
       />,
     );
     expect(screen.queryByText('node-beta')).not.toBeInTheDocument();
@@ -80,6 +117,7 @@ describe('UnplacedDevicesSidebar', () => {
       <UnplacedDevicesSidebar
         devices={devices}
         placedDeviceKeys={new Set(['key-a', 'key-b', 'key-c', 'key-d'])}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
       />,
     );
     expect(screen.getByText('All devices placed')).toBeInTheDocument();
@@ -87,7 +125,11 @@ describe('UnplacedDevicesSidebar', () => {
 
   it('renders all four registration state indicators', () => {
     render(
-      <UnplacedDevicesSidebar devices={devices} placedDeviceKeys={new Set()} />,
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
+      />,
     );
     expect(screen.getByLabelText('Registered')).toBeInTheDocument();
     expect(screen.getByLabelText('Registering')).toBeInTheDocument();
@@ -97,8 +139,13 @@ describe('UnplacedDevicesSidebar', () => {
 
   it('sets correct dataTransfer key on dragStart', () => {
     render(
-      <UnplacedDevicesSidebar devices={devices} placedDeviceKeys={new Set()} />,
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
+      />,
     );
+    // Find the row by its secondary (canvasNodeId) label
     const row = screen.getByText('node-alpha').closest('[data-device-key]')!;
     const dt: Record<string, string> = {};
     const event = {
@@ -113,7 +160,11 @@ describe('UnplacedDevicesSidebar', () => {
 
   it('rows are draggable by default', () => {
     render(
-      <UnplacedDevicesSidebar devices={devices} placedDeviceKeys={new Set()} />,
+      <UnplacedDevicesSidebar
+        devices={devices}
+        placedDeviceKeys={new Set()}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
+      />,
     );
     const row = screen.getByText('node-alpha').closest('[data-device-key]')!;
     expect(row).toHaveAttribute('draggable', 'true');
@@ -125,6 +176,7 @@ describe('UnplacedDevicesSidebar', () => {
         devices={devices}
         placedDeviceKeys={new Set()}
         enabled={false}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
       />,
     );
     const row = screen.getByText('node-alpha').closest('[data-device-key]')!;
@@ -137,6 +189,7 @@ describe('UnplacedDevicesSidebar', () => {
         devices={devices}
         placedDeviceKeys={new Set()}
         enabled={false}
+        deviceTypeLabels={DEVICE_TYPE_LABELS}
       />,
     );
     const row = screen.getByText('node-alpha').closest('[data-device-key]')!;

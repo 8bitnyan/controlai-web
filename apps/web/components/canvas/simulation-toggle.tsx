@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -20,18 +20,25 @@ const FALLBACK_AGGREGATE: SimulationAggregate = {
 };
 
 export function SimulationToggle({ orgId, siteGroupId }: { orgId: string; siteGroupId: string }) {
-  const getAggregate = useCanvasStore.getState() as {
-    getDevicesBySimulationDesired?: () => SimulationAggregate;
-  };
-  const aggregate = getAggregate.getDevicesBySimulationDesired?.() ?? FALLBACK_AGGREGATE;
+  const nodeDevices = useCanvasStore((s) => s.nodeDevices);
+  const aggregate = useMemo<SimulationAggregate>(() => {
+    const values = Array.from(nodeDevices.values());
+    if (values.length === 0) return FALLBACK_AGGREGATE;
+    const allDesired = values.every((d) => d.simulationDesired);
+    const allNotDesired = values.every((d) => !d.simulationDesired);
+    return { allDesired, allNotDesired, mixed: !allDesired && !allNotDesired };
+  }, [nodeDevices]);
 
-  const desired = aggregate.allNotDesired;
+  // Enable simulation unless everything is already running
+  const desired = !aggregate.allDesired;
   const isPause = aggregate.allDesired;
   const label = desired ? 'Enable simulation' : 'Disable simulation';
 
+  const utils = trpc.useUtils();
   const mutation = trpc.device.setSiteGroupSimulation.useMutation({
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success(`Simulation: ${desired ? 'enabled' : 'disabled'}`);
+      await utils.device.list.invalidate({ orgId, siteGroupId });
     },
     onError: () => {
       toast.error('Failed to update simulation state');

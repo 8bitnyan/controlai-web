@@ -6,8 +6,10 @@ import { router, orgProcedure } from '../trpc';
 
 export const nodeConfigRouter = router({
   /**
-   * Load the active NodeConfig for a SiteGroup (isActive=true), or the latest
-   * draft if no active version exists. Returns null when no config exists.
+   * Load the latest NodeConfig for a SiteGroup (highest version), regardless
+   * of isActive. isActive is applied-metadata only and is not the editor
+   * selector — the editor always shows the most recent saved state.
+   * Returns null when no config exists for the SiteGroup.
    */
   load: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
@@ -18,14 +20,10 @@ export const nodeConfigRouter = router({
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
-      const active = await ctx.prisma.nodeConfig.findFirst({
-        where: { siteId: input.siteGroupId, isActive: true },
-        orderBy: { version: 'desc' },
-      });
-      const target = active ?? (await ctx.prisma.nodeConfig.findFirst({
+      const target = await ctx.prisma.nodeConfig.findFirst({
         where: { siteId: input.siteGroupId },
         orderBy: { version: 'desc' },
-      }));
+      });
       if (!target) return null;
 
       const nodes = ((target.nodes as unknown[]) ?? []) as Array<{ id?: string; data?: { deviceTypeId?: string; deviceTypeVersion?: string } } & Record<string, unknown>>;

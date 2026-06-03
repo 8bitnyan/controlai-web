@@ -214,10 +214,11 @@ async function simulateLoad(
   const sg = await prisma.siteGroup.findFirst({ where: {} });
   if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
-  const active = await prisma.nodeConfig.findFirst({ where: {} });
-  if (active) {
-    const parsedActive = z.object({ nodes: z.array(z.unknown()).optional() }).passthrough().parse(active);
-    const nodes = (parsedActive.nodes ?? []).map((node) => {
+  // Latest-wins: always fetch highest-version row; isActive is applied-metadata only.
+  const target = await prisma.nodeConfig.findFirst({ where: {} });
+  if (target) {
+    const parsedTarget = z.object({ nodes: z.array(z.unknown()).optional() }).passthrough().parse(target);
+    const nodes = (parsedTarget.nodes ?? []).map((node) => {
       const parsedNode = z
         .object({
           type: z.string().optional(),
@@ -235,7 +236,7 @@ async function simulateLoad(
         },
       };
     });
-    return { ...active, nodes };
+    return { ...target, nodes };
   }
   return null;
 }
@@ -254,11 +255,17 @@ describe('nodeConfig router', () => {
       expect(result).toBeNull();
     });
 
-    it('returns the active config when one exists', async () => {
-      const activeConfig = { id: 'nc-1', version: 2, isActive: true, nodes: [], edges: [] };
-      const prisma = makeNodeConfigPrisma({ nodeConfigFindFirst: activeConfig });
+    it('returns the latest version regardless of isActive (latest-wins semantics)', async () => {
+      // Even a draft (isActive: false) must be returned — load is not the applied-config selector
+      const latestDraft = { id: 'nc-3', version: 3, isActive: false, nodes: [], edges: [] };
+      const prisma = makeNodeConfigPrisma({ nodeConfigFindFirst: latestDraft });
       const result = await simulateLoad(prisma, { siteGroupId: 'sg-1', orgId: 'org-1' });
-      expect(result).toEqual(activeConfig);
+      expect(result).toEqual(latestDraft);
+      // findFirst must be called exactly once (no active-first then fallback double-query)
+      expect(prisma.nodeConfig.findFirst).toHaveBeenCalledOnce();
+      // The where passed to findFirst must NOT filter by isActive
+      const callWhere = (vi.mocked(prisma.nodeConfig.findFirst).mock.calls[0]![0] as { where: Record<string, unknown> }).where;
+      expect(callWhere).not.toHaveProperty('isActive');
     });
 
     it('throws FORBIDDEN when siteGroup not found / not in org', async () => {

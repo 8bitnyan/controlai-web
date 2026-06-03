@@ -117,6 +117,13 @@ vi.mock('@/lib/trpc/client', () => ({
         useQuery: () => ({ data: STABLE_DEVICES }),
       },
     },
+    deviceType: {
+      list: {
+        useQuery: () => ({
+          data: [{ id: 'dt-1', displayName: 'Temperature Sensor', category: 'sensor' }],
+        }),
+      },
+    },
     useUtils: () => ({
       devicePlacement: {
         listByFloorPlan: {
@@ -152,8 +159,12 @@ vi.mock('../floor-plan-device-node', () => ({
   default: () => <div data-testid="fp-device-node" />,
 }));
 
+vi.mock('../floor-plan-background-node', () => ({
+  default: () => <div data-testid="fp-bg-node" />,
+}));
+
 vi.mock('../unplaced-devices-sidebar', () => ({
-  UnplacedDevicesSidebar: ({ devices, enabled }: { devices: unknown[]; enabled: boolean }) => (
+  UnplacedDevicesSidebar: ({ devices, enabled }: { devices: unknown[]; enabled: boolean; deviceTypeLabels?: unknown }) => (
     <div data-testid="unplaced-sidebar" data-enabled={String(enabled)} data-count={devices.length} />
   ),
 }));

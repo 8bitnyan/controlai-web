@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -18,6 +18,9 @@ import { pctToPx, pxToPct } from '@/lib/floor-plan/coords';
 import FloorPlanDeviceNode, {
   type FloorPlanDeviceNodeData,
 } from './floor-plan-device-node';
+import FloorPlanBackgroundNode, {
+  type FloorPlanBackgroundNodeData,
+} from './floor-plan-background-node';
 import { UnplacedDevicesSidebar } from './unplaced-devices-sidebar';
 import { cn } from '@/lib/utils';
 import type { FloorPlanViewMode } from '@controlai-web/shared-types';
@@ -45,8 +48,21 @@ interface FloorPlanEditorProps {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const FLOOR_PLAN_NODE_TYPES: NodeTypes = {
   floorPlanDevice: FloorPlanDeviceNode as any,
+  floorPlanBackground: FloorPlanBackgroundNode as any,
 };
 /* eslint-enable @typescript-eslint/no-explicit-any */
+
+/** Stable ID for the synthetic background node — distinct from any placement id. */
+const BG_NODE_ID = '__floorplan-bg__';
+
+// Stable empty-array references shared across renders so query fallbacks never
+// produce a new array identity (see the loading-loop note at the query sites).
+// Typed as never[] so the `?? EMPTY` fallbacks don't union with the large tRPC
+// inferred row types (avoids TS2589 deep-instantiation); downstream `as` casts
+// recover the concrete element types where needed.
+const EMPTY_PLACEMENTS: never[] = [];
+const EMPTY_DEVICES: never[] = [];
+const EMPTY_DEVICE_TYPES: never[] = [];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -97,15 +113,32 @@ function InnerEditor({ orgId, siteId, floorPlan }: InnerEditorProps) {
 
   // ── tRPC data ─────────────────────────────────────────────────────────────
 
-  const { data: placements = [] } = trpc.devicePlacement.listByFloorPlan.useQuery({
+  // Stable empty-array fallbacks: destructuring defaults (`= []`) create a NEW
+  // array reference every render while the query data is undefined (loading),
+  // which would make the node-building effect's dependency array change every
+  // render and trigger an infinite setNodes loop ("Maximum update depth").
+  const { data: placementsData } = trpc.devicePlacement.listByFloorPlan.useQuery({
     orgId,
     floorPlanId: floorPlan.id,
   });
+  const placements = placementsData ?? EMPTY_PLACEMENTS;
 
-  const { data: allDevices = [] } = trpc.device.list.useQuery({
+  const { data: allDevicesData } = trpc.device.list.useQuery({
     orgId,
     siteGroupId: siteId,
   });
+  const allDevices = allDevicesData ?? EMPTY_DEVICES;
+
+  const { data: deviceTypesData } = trpc.deviceType.list.useQuery({ take: 200 });
+  const deviceTypes = deviceTypesData ?? EMPTY_DEVICE_TYPES;
+
+  const deviceTypeLabels = useMemo(() => {
+    const m = new Map<string, { displayName: string; category: string }>();
+    for (const dt of deviceTypes as Array<{ id: string; displayName: string; category: string }>) {
+      m.set(dt.id, { displayName: dt.displayName, category: dt.category });
+    }
+    return m;
+  }, [deviceTypes]);
 
   const upsertMutation = trpc.devicePlacement.upsert.useMutation();
   const deleteMutation = trpc.devicePlacement.delete.useMutation();
@@ -115,31 +148,55 @@ function InnerEditor({ orgId, siteId, floorPlan }: InnerEditorProps) {
 
   useEffect(() => {
     const devices = allDevices as unknown as Device[];
-    const built = buildNodes(
+    const deviceNodes = buildNodes(
       placements as Array<{ id: string; deviceKey: string; x: number; y: number }>,
       devices,
       imageWidth,
       imageHeight,
       mode,
-    );
-    // Preserve draggable flag from current editMode on re-sync
-    setNodes(built.map((n) => ({ ...n, draggable: editMode })));
+    ).map((n) => ({ ...n, draggable: editMode }));
+
+    // Background node lives at the origin with exact image dimensions so device
+    // nodes (positioned via pctToPx in the same coordinate space) overlay it 1:1.
+    const bgNode: Node = {
+      id: BG_NODE_ID,
+      type: 'floorPlanBackground',
+      position: { x: 0, y: 0 },
+      data: {
+        imageUrl: floorPlan.imageUrl ?? '',
+        width: imageWidth,
+        height: imageHeight,
+      } satisfies FloorPlanBackgroundNodeData,
+      draggable: false,
+      selectable: false,
+      focusable: false,
+      deletable: false,
+      zIndex: -1,
+      style: { width: imageWidth, height: imageHeight },
+    };
+
+    setNodes([bgNode, ...deviceNodes]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placements, allDevices, imageWidth, imageHeight]);
 
-  // When mode changes, update only data.viewMode — do NOT re-load SSE or placements
+  // When mode changes, update only data.viewMode on device nodes — background node is unaffected
   useEffect(() => {
     setNodes((prev) =>
-      prev.map((n) => ({
-        ...n,
-        data: { ...(n.data as FloorPlanDeviceNodeData), viewMode: mode },
-      })),
+      prev.map((n) => {
+        if (n.type === 'floorPlanBackground') return n;
+        return { ...n, data: { ...(n.data as FloorPlanDeviceNodeData), viewMode: mode } };
+      }),
     );
   }, [mode]);
 
-  // When editMode changes, update draggable flag on all nodes
+  // When editMode changes, update draggable flag on device nodes only — bg node stays non-draggable
   useEffect(() => {
-    setNodes((prev) => prev.map((n) => ({ ...n, draggable: editMode })));
+    setNodes((prev) =>
+      prev.map((n) => {
+        if (n.type === 'floorPlanBackground') return n;
+        return { ...n, draggable: editMode };
+      }),
+    );
   }, [editMode]);
 
   // ── SSE — mounted ONCE; independent of view mode ──────────────────────────
@@ -293,31 +350,19 @@ function InnerEditor({ orgId, siteId, floorPlan }: InnerEditorProps) {
               devices={devices}
               placedDeviceKeys={placedDeviceKeys}
               enabled={editMode}
+              deviceTypeLabels={deviceTypeLabels}
             />
           </div>
         )}
 
-        {/* Canvas */}
+        {/* Canvas — flex-1 so ReactFlow gets a proper sized viewport */}
         <div
           ref={containerRef}
           className="relative flex-1"
-          style={{ width: imageWidth, height: imageHeight }}
           onDragOver={onDragOver}
           onDrop={onDrop}
           data-testid="fp-canvas-container"
         >
-          {/* Image background — pointer-events:none per Decision 3 */}
-          {floorPlan.imageUrl && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={floorPlan.imageUrl}
-              alt="Floor plan background"
-              className="absolute inset-0 h-full w-full object-contain"
-              style={{ pointerEvents: 'none' }}
-              data-testid="fp-bg-image"
-            />
-          )}
-
           <ReactFlow
             nodes={nodes}
             edges={[]}
@@ -329,7 +374,8 @@ function InnerEditor({ orgId, siteId, floorPlan }: InnerEditorProps) {
             elementsSelectable={editMode}
             panOnDrag={!editMode}
             zoomOnScroll={false}
-            defaultViewport={{ x: 0, y: 0, zoom: 1 }}
+            fitView
+            fitViewOptions={{ padding: 0.1 }}
             deleteKeyCode={null}
             proOptions={{ hideAttribution: true }}
             style={{ background: 'transparent' }}

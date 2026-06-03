@@ -160,7 +160,9 @@ export function SiteLocationPicker({
     );
 
     return () => {
-      clickListenerRef.current?.remove();
+      if (clickListenerRef.current) {
+        window.naver?.maps.Event.removeListener(clickListenerRef.current);
+      }
       clickListenerRef.current = null;
       markerRef.current?.setMap(null);
       markerRef.current = null;

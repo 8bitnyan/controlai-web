@@ -519,6 +519,8 @@ model FloorPlan {
   imageHeight    Int?
   realWorldUnit  String            @default("PX")
   realWorldScale Float?
+  latitude       Float?
+  longitude      Float?
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   site           Site              @relation(fields: [siteId], references: [id], onDelete: Cascade)

@@ -65,12 +65,23 @@ declare namespace naver {
       constructor(element: string | HTMLElement, options?: MapOptions);
       setCenter(latlng: LatLng): void;
       getCenter(): LatLng;
+      panTo(latlng: LatLng): void;
       setZoom(zoom: number): void;
       getZoom(): number;
       destroy(): void;
       addListener(
         eventName: string,
         handler: (event: { coord: LatLng; latlng?: LatLng; point?: Point }) => void,
+      ): MapEventListener;
+    }
+
+    /** Static event utilities. */
+    namespace Event {
+      function removeListener(listener: MapEventListener): void;
+      function addListener(
+        target: Map | Marker,
+        eventName: string,
+        handler: (...args: unknown[]) => void,
       ): MapEventListener;
     }
 
@@ -90,6 +101,7 @@ declare namespace naver {
       icon?: MarkerIcon | string;
       zIndex?: number;
       clickable?: boolean;
+      draggable?: boolean;
     }
 
     class Marker {

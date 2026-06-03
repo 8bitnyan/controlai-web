@@ -146,6 +146,7 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     onSuccess: async () => {
       markSaved();
       await trpcUtils.device.list.invalidate({ orgId, siteGroupId });
+      await trpcUtils.nodeConfig.load.invalidate({ orgId, siteGroupId });
     },
   });
 

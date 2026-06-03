@@ -12,6 +12,18 @@
       "changeId": "add-floorplan-placement-ui",
       "batchId": "ralph_20260602-164359-spec-add-floorplan-placement-ui",
       "startedAt": "2026-06-02T07:44:01.401Z"
+    },
+    {
+      "runId": "20260603-174309-spec-fix-simulator-gateway-graph-resolution",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260603-174309-spec-fix-simulator-gateway-graph-resolution/.slash/ralph/20260603-174309-spec-fix-simulator-gateway-graph-resolution",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260603-174309-spec-fix-simulator-gateway-graph-resolution",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "fix-simulator-gateway-graph-resolution",
+      "batchId": "ralph_20260603-174309-spec-fix-simulator-gateway-graph-resolution",
+      "startedAt": "2026-06-03T08:43:12.026Z"
     }
   ]
 }

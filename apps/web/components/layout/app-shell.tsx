@@ -25,7 +25,7 @@ import {
   Loader2,
   ChevronRight,
   ShieldCheck,
-  Map,
+  Map as MapIcon,
 } from 'lucide-react';
 
 interface OrgInfo {
@@ -255,7 +255,7 @@ export function AppShell({
                           : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                       )}
                     >
-                      <Map className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
+                      <MapIcon className="h-3.5 w-3.5 flex-shrink-0" aria-hidden />
                       <span className="truncate">Site Map</span>
                     </Link>
                   )}

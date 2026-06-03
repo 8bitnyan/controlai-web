@@ -3,14 +3,15 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { SimulationToggle } from '../simulation-toggle';
 
-const { toastSuccess, toastError, mutate, state } = vi.hoisted(() => ({
+const { toastSuccess, toastError, mutate, invalidate, state } = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   mutate: vi.fn(),
+  invalidate: vi.fn(),
   state: {
-  allDesired: false,
-  allNotDesired: false,
-  mixed: false,
+    allDesired: false,
+    allNotDesired: false,
+    mixed: false,
   },
 }));
 
@@ -21,12 +22,26 @@ vi.mock('sonner', () => ({
   },
 }));
 
+// Build a nodeDevices Map from the aggregate state so the useMemo in SimulationToggle
+// derives the correct aggregate values reactively.
+function buildNodeDevices(agg: { allDesired: boolean; allNotDesired: boolean; mixed: boolean }) {
+  const nodeDevices = new Map();
+  if (agg.allDesired) {
+    nodeDevices.set('node-1', { simulationDesired: true });
+    nodeDevices.set('node-2', { simulationDesired: true });
+  } else if (agg.allNotDesired) {
+    nodeDevices.set('node-1', { simulationDesired: false });
+    nodeDevices.set('node-2', { simulationDesired: false });
+  } else if (agg.mixed) {
+    nodeDevices.set('node-1', { simulationDesired: true });
+    nodeDevices.set('node-2', { simulationDesired: false });
+  }
+  return nodeDevices;
+}
+
 vi.mock('@/stores/canvas-store', () => ({
-  useCanvasStore: {
-    getState: () => ({
-      getDevicesBySimulationDesired: () => state,
-    }),
-  },
+  useCanvasStore: (selector: (s: { nodeDevices: Map<string, { simulationDesired: boolean }> }) => unknown) =>
+    selector({ nodeDevices: buildNodeDevices(state) }),
 }));
 
 vi.mock('@/lib/trpc/client', () => ({
@@ -42,6 +57,13 @@ vi.mock('@/lib/trpc/client', () => ({
         }),
       },
     },
+    useUtils: () => ({
+      device: {
+        list: {
+          invalidate: invalidate,
+        },
+      },
+    }),
   },
 }));
 
@@ -51,6 +73,7 @@ describe('SimulationToggle', () => {
     state.allNotDesired = false;
     state.mixed = false;
     mutate.mockReset();
+    invalidate.mockReset();
     toastSuccess.mockReset();
     toastError.mockReset();
   });
@@ -78,5 +101,12 @@ describe('SimulationToggle', () => {
     render(<SimulationToggle orgId="org-1" siteGroupId="sg-1" />);
     fireEvent.click(screen.getByTestId('simulation-toggle'));
     expect(mutate).toHaveBeenCalledWith({ orgId: 'org-1', siteGroupId: 'sg-1', desired: false });
+  });
+
+  it('invalidates device.list on mutation success', () => {
+    state.allDesired = true;
+    render(<SimulationToggle orgId="org-1" siteGroupId="sg-1" />);
+    fireEvent.click(screen.getByTestId('simulation-toggle'));
+    expect(invalidate).toHaveBeenCalledWith({ orgId: 'org-1', siteGroupId: 'sg-1' });
   });
 });

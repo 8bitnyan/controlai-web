@@ -41,12 +41,12 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const url = `https://naveropenapi.apigw.ntruss.com/map-reversegeocode/v2/gc?coords=${lngNum},${latNum}&output=json&orders=addr,roadaddr`;
+    const url = `https://maps.apigw.ntruss.com/map-reversegeocode/v2/gc?coords=${lngNum},${latNum}&output=json&orders=addr,roadaddr`;
 
     const res = await fetch(url, {
       headers: {
-        'X-NCP-APIGW-API-KEY-ID': clientId,
-        'X-NCP-APIGW-API-KEY': clientSecret,
+        'x-ncp-apigw-api-key-id': clientId,
+        'x-ncp-apigw-api-key': clientSecret,
       },
     });
 

@@ -84,8 +84,15 @@ export function SiteLocationButton({ orgId, siteId, initialLocation }: SiteLocat
       >
         <MapPin className={hasLocation ? 'h-3 w-3 text-primary' : 'h-3 w-3'} aria-hidden />
         {hasLocation ? (
-          <span className="font-mono">
-            {initialLocation!.latitude!.toFixed(4)}, {initialLocation!.longitude!.toFixed(4)}
+          <span className="flex flex-col items-start leading-tight">
+            {initialLocation!.address && (
+              <span className="text-foreground font-medium truncate max-w-[240px]">
+                {initialLocation!.address}
+              </span>
+            )}
+            <span className="font-mono text-muted-foreground">
+              {initialLocation!.latitude!.toFixed(4)}, {initialLocation!.longitude!.toFixed(4)}
+            </span>
           </span>
         ) : (
           'Set location'

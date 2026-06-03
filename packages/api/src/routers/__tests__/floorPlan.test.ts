@@ -187,6 +187,394 @@ describe('floorPlan router — upload procedures', () => {
         objectKey: `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/uuid.png`,
         imageWidth: 1920,
         imageHeight: 1080,
+      }      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'upload not found' });
+  });
+});
+
+// ─── setLocation ──────────────────────────────────────────────────────────────
+
+describe('floorPlan router — setLocation', () => {
+  it('persists latitude and longitude', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      latitude: 37.5665,
+      longitude: 126.978,
+    });
+
+    const result = await makeCaller(p).setLocation({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      latitude: 37.5665,
+      longitude: 126.978,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: FLOOR_PLAN_ID },
+        data: { latitude: 37.5665, longitude: 126.978 },
+      }),
+    );
+    expect(result).toMatchObject({ latitude: 37.5665, longitude: 126.978 });
+  });
+
+  it('clears location when both lat/lng are null', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, latitude: null, longitude: null });
+
+    await makeCaller(p).setLocation({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      latitude: null,
+      longitude: null,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { latitude: null, longitude: null },
+      }),
+    );
+  });
+
+  it('rejects latitude out of range (> 90) with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 91,
+        longitude: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects latitude out of range (< -90) with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: -91,
+        longitude: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects longitude out of range (> 180) with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 0,
+        longitude: 181,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects longitude out of range (< -180) with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 0,
+        longitude: -181,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects when latitude is null but longitude is a number (both-or-neither)', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: null,
+        longitude: 126.978,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects when longitude is null but latitude is a number (both-or-neither)', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 37.5665,
+        longitude: null,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects cross-org access with FORBIDDEN', async () => {
+    const p = makePrisma();
+    // floorPlan belongs to a different org
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      site: { project: { orgId: 'cmorg_other_________________' } },
+    });
+
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 37.5665,
+        longitude: 126.978,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(p.floorPlan.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts boundary values ±90 / ±180', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, latitude: 90, longitude: 180 });
+
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 90,
+        longitude: 180,
+      }),
+    ).resolves.toBeDefined();
+
+    await expect(
+      makeCaller(p).setLocation({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: -90,
+        longitude: -180,
+      }),
+    ).resolves.toBeDefined();
+  });
+});
+
+// ─── create / update with geo fields ─────────────────────────────────────────
+
+describe('floorPlan router — create/update with geo fields', () => {
+  it('create persists latitude and longitude', async () => {
+    const p = makePrisma();
+    p.floorPlan.create.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      name: '1F',
+      latitude: 37.5665,
+      longitude: 126.978,
+    });
+    p.site.findUnique.mockResolvedValue({ id: SITE_ID, project: { orgId: ORG_ID } });
+
+    const result = await makeCaller(p).create({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      name: '1F',
+      latitude: 37.5665,
+      longitude: 126.978,
+    });
+
+    expect(p.floorPlan.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ latitude: 37.5665, longitude: 126.978 }),
+      }),
+    );
+    expect(result).toMatchObject({ latitude: 37.5665, longitude: 126.978 });
+  });
+
+  it('create with null lat/lng stores nulls', async () => {
+    const p = makePrisma();
+    p.floorPlan.create.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      name: '2F',
+      latitude: null,
+      longitude: null,
+    });
+    p.site.findUnique.mockResolvedValue({ id: SITE_ID, project: { orgId: ORG_ID } });
+
+    await makeCaller(p).create({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      name: '2F',
+      latitude: null,
+      longitude: null,
+    });
+
+    expect(p.floorPlan.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ latitude: null, longitude: null }),
+      }),
+    );
+  });
+
+  it('create rejects out-of-range latitude with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).create({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        name: '3F',
+        latitude: 100,
+        longitude: 0,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('update persists latitude and longitude', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      latitude: 35.1796,
+      longitude: 129.0756,
+    });
+
+    const result = await makeCaller(p).update({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      latitude: 35.1796,
+      longitude: 129.0756,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ latitude: 35.1796, longitude: 129.0756 }),
+      }),
+    );
+    expect(result).toMatchObject({ latitude: 35.1796, longitude: 129.0756 });
+  });
+
+  it('update clears coordinates with null', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, latitude: null, longitude: null });
+
+    await makeCaller(p).update({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      latitude: null,
+      longitude: null,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ latitude: null, longitude: null }),
+      }),
+    );
+  });
+
+  it('update rejects out-of-range longitude with BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).update({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        latitude: 0,
+        longitude: 200,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});
+
+// ─── replaceImage ─────────────────────────────────────────────────────────────
+
+describe('floorPlan router — replaceImage', () => {
+  const OBJECT_KEY = `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/new-image.png`;
+
+  it('persists new imageUrl/imageWidth/imageHeight on the existing row', async () => {
+    const { headObject, publicUrlFor } = await import('../../lib/storage/s3');
+    (headObject as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ContentLength: 500_000 });
+    (publicUrlFor as ReturnType<typeof vi.fn>).mockReturnValueOnce(`https://cdn.example.com/${OBJECT_KEY}`);
+
+    const p = makePrisma();
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      site: { project: { orgId: ORG_ID } },
+    });
+    p.floorPlan.update.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      imageUrl: `https://cdn.example.com/${OBJECT_KEY}`,
+      imageWidth: 2560,
+      imageHeight: 1440,
+    });
+
+    const result = await makeCaller(p).replaceImage({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      objectKey: OBJECT_KEY,
+      imageWidth: 2560,
+      imageHeight: 1440,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: FLOOR_PLAN_ID },
+        data: expect.objectContaining({ imageWidth: 2560, imageHeight: 1440 }),
+      }),
+    );
+    expect(result).toMatchObject({ id: FLOOR_PLAN_ID, imageWidth: 2560, imageHeight: 1440 });
+  });
+
+  it('rejects cross-org access with FORBIDDEN', async () => {
+    const p = makePrisma();
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      site: { project: { orgId: 'cmorg_other_________________' } },
+    });
+
+    await expect(
+      makeCaller(p).replaceImage({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        objectKey: OBJECT_KEY,
+        imageWidth: 1920,
+        imageHeight: 1080,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(p.floorPlan.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects objectKey for a different site with BAD_REQUEST "object key site mismatch"', async () => {
+    const p = makePrisma();
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      site: { project: { orgId: ORG_ID } },
+    });
+
+    const wrongSiteKey = `uploads/staging/orgs/${ORG_ID}/sites/cmsite999999999999999999999/evil.png`;
+    await expect(
+      makeCaller(p).replaceImage({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        objectKey: wrongSiteKey,
+        imageWidth: 1920,
+        imageHeight: 1080,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'object key site mismatch' });
+  });
+
+  it('rejects when headObject returns null with NOT_FOUND "upload not found"', async () => {
+    const { headObject } = await import('../../lib/storage/s3');
+    (headObject as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+
+    const p = makePrisma();
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      site: { project: { orgId: ORG_ID } },
+    });
+
+    await expect(
+      makeCaller(p).replaceImage({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        objectKey: OBJECT_KEY,
+        imageWidth: 1920,
+        imageHeight: 1080,
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'upload not found' });
   });

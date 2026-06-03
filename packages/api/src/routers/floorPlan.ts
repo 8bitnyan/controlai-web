@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import {
   FloorPlanConfirmUploadInput,
+  FloorPlanReplaceImageInput,
   FloorPlanRequestUploadInput,
 } from '@controlai-web/shared-types';
 import {
@@ -11,13 +12,6 @@ import {
   publicUrlFor,
 } from '../lib/storage/s3';
 import { orgProcedure, router } from '../trpc';
-import {
-  generatePresignedUploadUrl,
-  headObject,
-  getPublicUrl,
-  FLOOR_PLAN_MAX_BYTES,
-} from '../lib/storage/s3';
-import { validateObjectKeyPrefix } from '@controlai-web/shared-types';
 
 const FloorPlanKindSchema = z.enum(['PLAN', 'SECTION', 'ELEVATION', 'OTHER']);
 
@@ -31,6 +25,8 @@ const floorPlanCreateInput = z.object({
   imageHeight: z.number().int().positive().optional(),
   realWorldUnit: z.string().min(1).optional(),
   realWorldScale: z.number().positive().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
 });
 
 const floorPlanUpdateInput = z.object({
@@ -43,53 +39,46 @@ const floorPlanUpdateInput = z.object({
   imageHeight: z.number().int().positive().optional(),
   realWorldUnit: z.string().min(1).optional(),
   realWorldScale: z.number().positive().optional(),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
 });
-
-/** Verify that the site belongs to the caller's org. Returns the site. */
-async function assertSiteInOrg(ctx: { prisma: any; orgId: string | null }, siteId: string) {
-  const siteRepo = ((ctx.prisma as any).site ?? (ctx.prisma as any).siteGroup);
-  const site = await siteRepo.findUnique({
-    where: { id: siteId },
-    include: { project: true },
-  });
-  if (!site || site.project.orgId !== ctx.orgId!) {
-    throw new TRPCError({ code: 'FORBIDDEN' });
-  }
-  return site as { id: string; project: { orgId: string } };
-}
 
 export const floorPlanRouter = router({
   list: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteId: z.string().cuid() }))
     .query(async ({ ctx, input }) => {
-      await assertSiteInOrg(ctx, input.siteId);
-      const floorPlanRepo = (ctx.prisma as any).floorPlan;
-      return floorPlanRepo.findMany({
-        where: { siteId: input.siteId },
-        include: { _count: { select: { placements: true } } },
-        orderBy: { createdAt: 'asc' },
-      });
-    }),
+      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
+        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findMany: Function } }).floorPlan;
 
-  get: orgProcedure
-    .input(z.object({ orgId: z.string().cuid(), floorPlanId: z.string().cuid() }))
-    .query(async ({ ctx, input }) => {
-      const floorPlanRepo = (ctx.prisma as any).floorPlan;
-      const floorPlan = await floorPlanRepo.findUnique({
-        where: { id: input.floorPlanId },
-        include: { site: { include: { project: true } } },
+      const site = await siteRepo?.findUnique({
+        where: { id: input.siteId },
+        include: { project: true },
       });
-      if (!floorPlan || floorPlan.site.project.orgId !== ctx.orgId!) {
+      if (!site || site.project.orgId !== ctx.orgId!) {
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
-      return floorPlan;
+
+      return floorPlanRepo.findMany({
+        where: { siteId: input.siteId },
+        orderBy: { createdAt: 'asc' },
+      });
     }),
 
   create: orgProcedure
     .input(floorPlanCreateInput)
     .mutation(async ({ ctx, input }) => {
-      await assertSiteInOrg(ctx, input.siteId);
-      const floorPlanRepo = (ctx.prisma as any).floorPlan;
+      const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
+        (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { create: Function } }).floorPlan;
+
+      const site = await siteRepo?.findUnique({
+        where: { id: input.siteId },
+        include: { project: true },
+      });
+      if (!site || site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
 
       return floorPlanRepo.create({
         data: {
@@ -101,6 +90,8 @@ export const floorPlanRouter = router({
           imageHeight: input.imageHeight,
           realWorldUnit: input.realWorldUnit,
           realWorldScale: input.realWorldScale,
+          latitude: input.latitude,
+          longitude: input.longitude,
         },
       });
     }),
@@ -108,7 +99,7 @@ export const floorPlanRouter = router({
   update: orgProcedure
     .input(floorPlanUpdateInput)
     .mutation(async ({ ctx, input }) => {
-      const floorPlanRepo = (ctx.prisma as any).floorPlan;
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; update: Function } }).floorPlan;
 
       const floorPlan = await floorPlanRepo.findUnique({
         where: { id: input.floorPlanId },
@@ -128,7 +119,7 @@ export const floorPlanRouter = router({
   delete: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), floorPlanId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
-      const floorPlanRepo = (ctx.prisma as any).floorPlan;
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; delete: Function } }).floorPlan;
 
       const floorPlan = await floorPlanRepo.findUnique({
         where: { id: input.floorPlanId },
@@ -140,6 +131,44 @@ export const floorPlanRouter = router({
 
       return floorPlanRepo.delete({
         where: { id: input.floorPlanId },
+      });
+    }),
+
+  setLocation: orgProcedure
+    .input(
+      z
+        .object({
+          orgId: z.string().cuid(),
+          floorPlanId: z.string().cuid(),
+          latitude: z.number().min(-90).max(90).nullable(),
+          longitude: z.number().min(-180).max(180).nullable(),
+        })
+        .superRefine((val, ctx) => {
+          const latNull = val.latitude === null;
+          const lngNull = val.longitude === null;
+          if (latNull !== lngNull) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: 'latitude and longitude must both be set or both be null',
+              path: latNull ? ['latitude'] : ['longitude'],
+            });
+          }
+        }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; update: Function } }).floorPlan;
+
+      const floorPlan = await floorPlanRepo.findUnique({
+        where: { id: input.floorPlanId },
+        include: { site: { include: { project: true } } },
+      });
+      if (!floorPlan || floorPlan.site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      return floorPlanRepo.update({
+        where: { id: input.floorPlanId },
+        data: { latitude: input.latitude, longitude: input.longitude },
       });
     }),
 
@@ -212,6 +241,37 @@ export const floorPlanRouter = router({
           imageWidth: input.imageWidth,
           imageHeight: input.imageHeight,
         },
+      });
+    }),
+
+  replaceImage: orgProcedure
+    .input(FloorPlanReplaceImageInput.extend({ orgId: z.string().cuid() }))
+    .mutation(async ({ ctx, input }) => {
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; update: Function } }).floorPlan;
+
+      const floorPlan = await floorPlanRepo.findUnique({
+        where: { id: input.floorPlanId },
+        include: { site: { include: { project: true } } },
+      });
+      if (!floorPlan || floorPlan.site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      const expectedPrefix = `uploads/staging/orgs/${ctx.orgId!}/sites/${floorPlan.siteId}/`;
+      if (!input.objectKey.startsWith(expectedPrefix)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'object key site mismatch' });
+      }
+
+      const meta = await headObject(input.objectKey);
+      if (meta === null) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'upload not found' });
+      }
+
+      const imageUrl = publicUrlFor(input.objectKey);
+
+      return floorPlanRepo.update({
+        where: { id: input.floorPlanId },
+        data: { imageUrl, imageWidth: input.imageWidth, imageHeight: input.imageHeight },
       });
     }),
 });

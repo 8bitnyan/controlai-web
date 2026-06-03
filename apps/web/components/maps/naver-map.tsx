@@ -24,6 +24,10 @@ export interface MapMarker {
   content?: string;
   title?: string;
   onClick?: () => void;
+  /** Allow the user to drag the marker to a new position. Defaults to false. */
+  draggable?: boolean;
+  /** Called with the new coordinates when the user finishes dragging. */
+  onDragEnd?: (lat: number, lng: number) => void;
 }
 
 export interface NaverMapProps {
@@ -79,7 +83,7 @@ export function NaverMap({
   useEffect(() => {
     return () => {
       if (clickListenerRef.current) {
-        clickListenerRef.current.remove();
+        window.naver?.maps.Event.removeListener(clickListenerRef.current);
       }
       markerRefs.current.forEach((m) => m.setMap(null));
       markerRefs.current.clear();
@@ -87,6 +91,14 @@ export function NaverMap({
       mapRef.current = null;
     };
   }, []);
+
+  // ── Pan when center prop changes after init ────────────────────────────────
+  useEffect(() => {
+    if (status === 'ready' && mapRef.current) {
+      mapRef.current.panTo(new window.naver!.maps.LatLng(center.lat, center.lng));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [center.lat, center.lng, status]);
 
   // ── Click handler ──────────────────────────────────────────────────────────
   const onMapClickRef = useRef(onMapClick);
@@ -96,7 +108,7 @@ export function NaverMap({
     if (!mapRef.current || !interactive) return;
 
     if (clickListenerRef.current) {
-      clickListenerRef.current.remove();
+      window.naver?.maps.Event.removeListener(clickListenerRef.current);
       clickListenerRef.current = null;
     }
 
@@ -108,7 +120,9 @@ export function NaverMap({
     );
 
     return () => {
-      clickListenerRef.current?.remove();
+      if (clickListenerRef.current) {
+        window.naver?.maps.Event.removeListener(clickListenerRef.current);
+      }
       clickListenerRef.current = null;
     };
   }, [interactive, status]);
@@ -148,10 +162,19 @@ export function NaverMap({
               }
             : undefined,
           clickable: !!def.onClick,
+          draggable: def.draggable ?? false,
         });
 
         if (def.onClick) {
           marker.addListener('click', def.onClick);
+        }
+
+        if (def.onDragEnd) {
+          const handler = def.onDragEnd;
+          marker.addListener('dragend', () => {
+            const pos = marker.getPosition() as naver.maps.LatLng;
+            handler(pos.lat(), pos.lng());
+          });
         }
 
         markerRefs.current.set(def.id, marker);

@@ -456,6 +456,9 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       lastSaved: prevLastSaved,
       canUndo: false,
       canRedo: false,
+      // Clear previous site's device/simulation state; canvas.tsx repopulates
+      // via bulkSetNodeDevices after device.list refetches for the new site.
+      nodeDevices: new Map(),
     });
   },
 

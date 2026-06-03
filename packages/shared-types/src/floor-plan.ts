@@ -36,3 +36,12 @@ export const FloorPlanConfirmUploadInput = z.object({
 });
 
 export type FloorPlanConfirmUploadInput = z.infer<typeof FloorPlanConfirmUploadInput>;
+
+export const FloorPlanReplaceImageInput = z.object({
+  floorPlanId: z.string().min(1),
+  objectKey: z.string(),
+  imageWidth: z.number().int().positive(),
+  imageHeight: z.number().int().positive(),
+});
+
+export type FloorPlanReplaceImageInput = z.infer<typeof FloorPlanReplaceImageInput>;

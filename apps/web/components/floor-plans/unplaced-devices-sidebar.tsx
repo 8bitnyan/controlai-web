@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import type { Device } from '@controlai-web/db';
-import { DeviceRegistrationState } from '@controlai-web/db';
+import type { Device } from '@controlai-web/db/client-safe';
+import { DeviceRegistrationState } from '@controlai-web/db/client-safe';
 
 const DND_KEY = 'application/floor-plan-device-key';
 
@@ -24,12 +24,14 @@ interface UnplacedDevicesSidebarProps {
   devices: Device[];
   placedDeviceKeys: Set<string> | string[];
   enabled?: boolean;
+  deviceTypeLabels?: ReadonlyMap<string, { displayName: string; category: string }>;
 }
 
 export function UnplacedDevicesSidebar({
   devices,
   placedDeviceKeys,
   enabled = true,
+  deviceTypeLabels,
 }: UnplacedDevicesSidebarProps) {
   const placedSet =
     placedDeviceKeys instanceof Set
@@ -54,26 +56,36 @@ export function UnplacedDevicesSidebar({
       {unplaced.length === 0 && (
         <p className="text-xs text-muted-foreground">All devices placed</p>
       )}
-      {unplaced.map((device) => (
-        <div
-          key={device.deviceKey}
-          draggable={enabled}
-          onDragStart={
-            enabled ? (e) => onDragStart(e, device.deviceKey) : undefined
-          }
-          className={`flex items-center gap-2 rounded border bg-card px-2 py-1.5 text-sm ${
-            enabled ? 'cursor-grab' : 'cursor-default opacity-60'
-          }`}
-          data-device-key={device.deviceKey}
-        >
-          <span
-            className={`h-2 w-2 shrink-0 rounded-full ${STATE_COLORS[device.registrationState]}`}
-            aria-label={STATE_LABELS[device.registrationState]}
-            title={STATE_LABELS[device.registrationState]}
-          />
-          <span className="truncate">{device.canvasNodeId}</span>
-        </div>
-      ))}
+      {unplaced.map((device) => {
+        const typeInfo = deviceTypeLabels?.get(device.deviceTypeId);
+        return (
+          <div
+            key={device.deviceKey}
+            draggable={enabled}
+            onDragStart={
+              enabled ? (e) => onDragStart(e, device.deviceKey) : undefined
+            }
+            className={`flex items-center gap-2 rounded border bg-card px-2 py-1.5 ${
+              enabled ? 'cursor-grab' : 'cursor-default opacity-60'
+            }`}
+            data-device-key={device.deviceKey}
+          >
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${STATE_COLORS[device.registrationState]}`}
+              aria-label={STATE_LABELS[device.registrationState]}
+              title={STATE_LABELS[device.registrationState]}
+            />
+            <div className="min-w-0 flex flex-col">
+              <span className="text-sm font-medium truncate">
+                {typeInfo?.displayName ?? device.deviceTypeId}
+              </span>
+              <span className="text-xs text-muted-foreground truncate">
+                {device.canvasNodeId}
+              </span>
+            </div>
+          </div>
+        );
+      })}
     </aside>
   );
 }
