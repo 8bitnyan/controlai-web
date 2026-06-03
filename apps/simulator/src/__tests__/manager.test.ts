@@ -2,7 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import * as managerModule from '../manager.js';
 import { resolveSensorRuntime } from '../manager.js';
 import { parseInboundEvent } from '../manager.js';
-import { encode } from 'cbor-x';
+import { encode, decode } from 'cbor-x';
 import type { SensorConfig } from '../types.js';
 
 // ─── reconcileSiteGroup — graph-based behavior ──────────────────────────────
@@ -304,28 +304,192 @@ describe('reconcileSiteGroup', () => {
     expect(runningUpdates).toHaveLength(0);
   });
 
-  it('loads devices and NodeConfig and groups by parentDeviceKey', async () => {
-    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup');
-    expect(typeof reconcileSiteGroup).toBe('function');
-  });
+  // A fake MQTT client that records its event handlers so a test can
+  // synchronously drive the post-connect publish path (NBIRTH etc.).
+  function makeConnectingClient() {
+    const handlers: Record<string, (...a: unknown[]) => void> = {};
+    const client = {
+      on: vi.fn((ev: string, cb: (...a: unknown[]) => void) => {
+        handlers[ev] = cb;
+        return client;
+      }),
+      end: vi.fn(),
+      connected: true,
+      publish: vi.fn(),
+      subscribe: vi.fn((_t: string, _o: unknown, cb?: (e: Error | null) => void) => cb?.(null)),
+      reconnecting: false,
+      fireConnect: () => handlers.connect?.(),
+    };
+    return client;
+  }
 
-  it('uses per-Device config.signal override before manifest.defaultSignal', async () => {
-    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup');
-    expect(typeof reconcileSiteGroup).toBe('function');
-  });
+  it('resolves multiple gateways from the graph and starts each provisioned gateway', async () => {
+    const GW2_CANVAS_ID = 'canvas-gw2';
+    const S3_CANVAS_ID = 'canvas-s3';
+    const gw2Device = { deviceKey: 'gw2-device-key', canvasNodeId: GW2_CANVAS_ID, deviceTypeId: 'core-generic-gateway', config: null };
+    const s3Device = { deviceKey: 's3-device-key', canvasNodeId: S3_CANVAS_ID, deviceTypeId: 'core-generic-sensor', config: null };
 
-  it('falls back to Gateway.sensors JSONB when no Device children and logs fallback event', async () => {
-    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup');
-    expect(typeof reconcileSiteGroup).toBe('function');
-
-    expect(Reflect.get(managerModule, 'logger')).toMatchObject({
-      warn: expect.any(Function),
+    mockPrismaDeviceFindMany.mockResolvedValueOnce([GATEWAY_DEVICE, SENSOR1_DEVICE, gw2Device, s3Device]);
+    mockPrismaNodeConfigFindFirst.mockResolvedValueOnce({
+      siteId: 'site-multi',
+      version: 1,
+      nodes: [
+        { id: GW_CANVAS_ID, data: { deviceTypeId: 'core-generic-gateway' } },
+        { id: S1_CANVAS_ID, data: { deviceTypeId: 'core-generic-sensor' } },
+        { id: GW2_CANVAS_ID, data: { deviceTypeId: 'core-generic-gateway' } },
+        { id: S3_CANVAS_ID, data: { deviceTypeId: 'core-generic-sensor' } },
+      ],
+      edges: [
+        { source: S1_CANVAS_ID, target: GW_CANVAS_ID },
+        { source: S3_CANVAS_ID, target: GW2_CANVAS_ID },
+      ],
+      isActive: true,
     });
+
+    const gw1Row = makeGatewayRow('gw1-row');
+    const gw1RowId = gw1Row.id as string;
+    const gw2Base = makeGatewayRow('gw2-row');
+    const gw2RowId = gw2Base.id as string;
+    const gw2Row = { ...gw2Base, canvasNodeId: GW2_CANVAS_ID, deviceKey: gw2Device.deviceKey, clientId: 'client2' };
+    mockPrismaGatewayFindUnique.mockImplementation((args: { where: { deviceKey: string } }) => {
+      if (args.where.deviceKey === GATEWAY_DEVICE.deviceKey) return Promise.resolve({ id: gw1RowId, deviceKey: GATEWAY_DEVICE.deviceKey });
+      if (args.where.deviceKey === gw2Device.deviceKey) return Promise.resolve({ id: gw2RowId, deviceKey: gw2Device.deviceKey });
+      return Promise.resolve(null);
+    });
+    mockPrismaGatewayFindUniqueOrThrow.mockImplementation((args: { where: { id: string } }) => {
+      if (args.where.id === gw1RowId) return Promise.resolve(gw1Row);
+      if (args.where.id === gw2RowId) return Promise.resolve(gw2Row);
+      return Promise.reject(new Error('no row'));
+    });
+
+    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup') as (id: string) => Promise<void>;
+    await reconcileSiteGroup('site-multi');
+
+    // device query used the simulationDesired gate with the graph-resolution select set
+    expect(mockPrismaDeviceFindMany).toHaveBeenCalledWith({
+      where: { siteId: 'site-multi', simulationDesired: true },
+      select: { deviceKey: true, canvasNodeId: true, deviceTypeId: true, config: true },
+    });
+    // both gateways opened MQTT connections
+    expect(mockMqttConnect).toHaveBeenCalledTimes(2);
+    // both gateway rows persisted desiredState='running'
+    const runningIds = mockPrismaGatewayUpdate.mock.calls
+      .filter((c) => (c[0] as { data?: { desiredState?: string } })?.data?.desiredState === 'running')
+      .map((c) => (c[0] as { where?: { id?: string } }).where?.id);
+    expect(runningIds).toContain(gw1RowId);
+    expect(runningIds).toContain(gw2RowId);
   });
 
-  it('halts publisher within one interval when simulationDesired flips false', async () => {
-    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup');
-    expect(typeof reconcileSiteGroup).toBe('function');
+  it('passes per-Device config.signal overrides through to the gateway NBIRTH sensor settings', async () => {
+    mockPrismaDeviceFindMany.mockResolvedValueOnce([GATEWAY_DEVICE, SENSOR1_DEVICE]);
+    mockPrismaNodeConfigFindFirst.mockResolvedValueOnce({
+      siteId: 'site-cbor',
+      version: 1,
+      nodes: [
+        { id: GW_CANVAS_ID, data: { deviceTypeId: 'core-generic-gateway' } },
+        { id: S1_CANVAS_ID, data: { deviceTypeId: 'core-generic-sensor' } },
+      ],
+      edges: [{ source: S1_CANVAS_ID, target: GW_CANVAS_ID }],
+      isActive: true,
+    });
+    const cborBase = makeGatewayRow('gw-cbor');
+    const cborRowId = cborBase.id as string;
+    const cborRow = { ...cborBase, mode: 'cbor-modules-cloud' };
+    mockPrismaGatewayFindUnique.mockResolvedValueOnce({ id: cborRowId, deviceKey: GATEWAY_DEVICE.deviceKey });
+    mockPrismaGatewayFindUniqueOrThrow.mockResolvedValue(cborRow);
+
+    const connecting = makeConnectingClient();
+    mockMqttConnect.mockReturnValueOnce(connecting);
+
+    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup') as (id: string) => Promise<void>;
+    await reconcileSiteGroup('site-cbor');
+
+    // drive the post-connect path → publishes NBIRTH with the resolved sensors
+    connecting.fireConnect();
+
+    const nbirthCall = connecting.publish.mock.calls.find(
+      ([topic]) => typeof topic === 'string' && topic.includes('/NBIRTH/'),
+    );
+    expect(nbirthCall).toBeDefined();
+    const decoded = decode(nbirthCall![1] as Buffer) as {
+      settings: { sensors: Array<{ id: string; type: string; unit: string; min: number; max: number; intervalMs: number }> };
+    };
+    const sensor = decoded.settings.sensors.find((s) => s.id === S1_CANVAS_ID);
+    expect(sensor).toBeDefined();
+    // SENSOR1_DEVICE.config.signal override (temperature / C / 0–50) wins over manifest defaults
+    expect(sensor!.type).toBe('temperature');
+    expect(sensor!.unit).toBe('C');
+    expect(sensor!.min).toBe(0);
+    expect(sensor!.max).toBe(50);
+  });
+
+  it('gateway node that is not simulation-desired (absent from device set) is not started', async () => {
+    // Only the sensor is simulation-desired; the gateway device is NOT returned,
+    // so the resolver must yield no gateway groups.
+    mockPrismaDeviceFindMany.mockResolvedValueOnce([SENSOR1_DEVICE]);
+    mockPrismaNodeConfigFindFirst.mockResolvedValueOnce({
+      siteId: 'site-nogw',
+      version: 1,
+      nodes: [
+        { id: GW_CANVAS_ID, data: { deviceTypeId: 'core-generic-gateway' } },
+        { id: S1_CANVAS_ID, data: { deviceTypeId: 'core-generic-sensor' } },
+      ],
+      edges: [{ source: S1_CANVAS_ID, target: GW_CANVAS_ID }],
+      isActive: true,
+    });
+
+    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup') as (id: string) => Promise<void>;
+    await reconcileSiteGroup('site-nogw');
+
+    // no gateway group → no provisioned-row lookup and no MQTT connection
+    expect(mockPrismaGatewayFindUnique).not.toHaveBeenCalled();
+    expect(mockMqttConnect).not.toHaveBeenCalled();
+  });
+
+  it('halts a running gateway when its device is no longer simulation-desired', async () => {
+    // Reconcile #1: gateway is simulation-desired → started.
+    mockPrismaDeviceFindMany.mockResolvedValueOnce([GATEWAY_DEVICE, SENSOR1_DEVICE]);
+    mockPrismaNodeConfigFindFirst.mockResolvedValueOnce({
+      siteId: 'site-halt',
+      version: 1,
+      nodes: [
+        { id: GW_CANVAS_ID, data: { deviceTypeId: 'core-generic-gateway' } },
+        { id: S1_CANVAS_ID, data: { deviceTypeId: 'core-generic-sensor' } },
+      ],
+      edges: [{ source: S1_CANVAS_ID, target: GW_CANVAS_ID }],
+      isActive: true,
+    });
+    const haltBase = makeGatewayRow('gw-halt');
+    const haltRowId = haltBase.id as string;
+    const haltRow = { ...haltBase, siteId: 'site-halt' };
+    mockPrismaGatewayFindUnique.mockResolvedValueOnce({ id: haltRowId, deviceKey: GATEWAY_DEVICE.deviceKey });
+    // loadGateway (findUniqueOrThrow) is used by startGateway, stopGateway, and ensureGatewayListener.
+    mockPrismaGatewayFindUniqueOrThrow.mockResolvedValue(haltRow);
+
+    const reconcileSiteGroup = Reflect.get(managerModule, 'reconcileSiteGroup') as (id: string) => Promise<void>;
+    await reconcileSiteGroup('site-halt');
+    expect(mockMqttConnect).toHaveBeenCalledTimes(1);
+
+    // Reconcile #2: nothing simulation-desired → the running gateway must halt.
+    mockMqttConnect.mockClear();
+    mockPrismaDeviceFindMany.mockResolvedValueOnce([]);
+    mockPrismaNodeConfigFindFirst.mockResolvedValueOnce({
+      siteId: 'site-halt',
+      version: 2,
+      nodes: [],
+      edges: [],
+      isActive: true,
+    });
+
+    await reconcileSiteGroup('site-halt');
+
+    // stopGateway persisted desiredState='stopped' for the halted gateway row.
+    const stopped = mockPrismaGatewayUpdate.mock.calls.find(
+      (c) =>
+        (c[0] as { data?: { desiredState?: string } })?.data?.desiredState === 'stopped' &&
+        (c[0] as { where?: { id?: string } }).where?.id === haltRowId,
+    );
+    expect(stopped).toBeDefined();
   });
 });
 
