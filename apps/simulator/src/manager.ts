@@ -303,6 +303,7 @@ async function loadGateway(gatewayId: string): Promise<GatewayDTO & {
     groupId: row.groupId,
     clientId: row.clientId,
     hasCerts: Boolean(row.rootCaPemEnc && row.clientCertPemEnc && row.clientKeyPemEnc),
+    isSystemRoot: row.isSystemRoot,
     sensors: row.sensors as unknown as SensorConfig[],
     jsonTopicTemplate: row.jsonTopicTemplate,
     desiredState: row.desiredState as GatewayDTO['desiredState'],
@@ -800,8 +801,10 @@ export async function reconcileSiteGroup(siteGroupId: string): Promise<void> {
     logger.warn({ siteGroupId }, 'No NodeConfig found for site group — no gateways will be simulated');
   } else {
     // Defensively cast the Json columns to our graph types.
-    const nodes = (Array.isArray(nodeConfig.nodes) ? nodeConfig.nodes : []) as GraphNode[];
-    const edges = (Array.isArray(nodeConfig.edges) ? nodeConfig.edges : []) as GraphEdge[];
+    // Double-cast via `unknown` because Prisma's JsonValue / JsonArray types
+    // do not overlap structurally with GraphNode[]/GraphEdge[].
+    const nodes = (Array.isArray(nodeConfig.nodes) ? nodeConfig.nodes : []) as unknown as GraphNode[];
+    const edges = (Array.isArray(nodeConfig.edges) ? nodeConfig.edges : []) as unknown as GraphEdge[];
 
     const groups = resolveGatewaySensorGroups({ nodes, edges, devicesByCanvasNodeId });
 
