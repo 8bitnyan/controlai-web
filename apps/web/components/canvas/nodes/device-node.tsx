@@ -120,6 +120,17 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
   return (
     <>
       <div className={cn('relative min-w-[260px] rounded-lg border-2 bg-white pl-16 pr-16 py-3 shadow-sm cursor-pointer', isUnregistered && 'border-dashed', isRegistered && 'border-solid', selected && 'ring-2 ring-offset-1')} style={{ borderColor: manifest.visual.accentColor, minHeight: 24 + maxPortRows * 28 }} onClick={() => setDetailOpen(true)} onDoubleClick={() => setDetailOpen(true)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetailOpen(true)}>
+        {/* Construction-line hatch overlay — only visible when the node is UNREGISTERED */}
+        {isUnregistered && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[calc(0.5rem-2px)] opacity-[0.07]"
+            style={{
+              background: 'repeating-linear-gradient(-45deg, currentColor 0, currentColor 2px, transparent 2px, transparent 10px)',
+              color: 'var(--foreground, #1a1a1a)',
+            }}
+          />
+        )}
         <NodeResizer minWidth={220} minHeight={120} isVisible={selected || data?.adminPreview === true} />
         <StatusDot status={data.status} msgPerSec={data.msgPerSec} />
         {/* Legacy compatibility: old edges reference 'default-in'/'default-out' handles. Render hidden ones so ReactFlow can still anchor them. */}
@@ -203,7 +214,7 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
           <NodeSparkline canvasNodeId={id} />
         </div>
       </div>
-      <NodeDetailDialog open={detailOpen} onClose={() => setDetailOpen(false)} nodeId={id} manifest={manifest as any} data={data as NodeData} device={device} identity={identity} onEditConfig={() => { setDetailOpen(false); setConfigOpen(true); }} />
+      <NodeDetailDialog open={detailOpen} onClose={() => setDetailOpen(false)} nodeId={id} manifest={manifest as any} data={data as NodeData} device={device} identity={identity} orgId={orgId} siteGroupId={siteGroupId} onEditConfig={() => { setDetailOpen(false); setConfigOpen(true); }} />
       <NodeConfigDialog open={configOpen} onClose={() => setConfigOpen(false)} nodeId={id} nodeType={nodeType} data={data as NodeData} />
       {gatewayByCanvas.data ? <ConnectSerialDialog open={serialOpen} onOpenChange={setSerialOpen} orgId={orgId} gatewayId={gatewayByCanvas.data.id} isSimulator={gatewayByCanvas.data.kind === 'simulator'} /> : null}
     </>

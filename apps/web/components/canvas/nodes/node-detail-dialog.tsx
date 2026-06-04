@@ -6,6 +6,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { NodeData } from '@controlai-web/shared-types';
+import { trpc } from '@/lib/trpc/client';
+import { toast } from '@/components/ui/use-toast';
 
 type RawPort = {
   id: string;
@@ -40,6 +42,8 @@ interface Props {
   data: NodeData & { config?: Record<string, unknown>; deviceTypeId?: string; deviceTypeVersion?: string; label?: string };
   device: Device;
   identity: string | null;
+  orgId: string;
+  siteGroupId: string;
   onEditConfig: () => void;
 }
 
@@ -73,7 +77,7 @@ function PortRow({ port }: { port: RawPort }) {
   );
 }
 
-export function NodeDetailDialog({ open, onClose, manifest, data, device, identity, onEditConfig }: Props) {
+export function NodeDetailDialog({ open, onClose, manifest, data, device, identity, orgId, siteGroupId, onEditConfig }: Props) {
   const Icon = (Icons[(manifest.visual?.iconRef ?? 'Box') as keyof typeof Icons] ?? Icons.Box) as React.ComponentType<{ className?: string }>;
   const ports = manifest.ports ?? [];
   const inputs = ports.filter((p) => p.direction === 'in' || p.direction === 'bidir');
@@ -82,6 +86,26 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
   const configEntries = Object.entries(config);
   const fieldDefs = manifest.configSchema?.fields ?? [];
   const labelFor = (k: string) => fieldDefs.find((f) => f.name === k)?.label ?? k;
+
+  const isUnregistered = device?.registrationState === 'UNREGISTERED';
+
+  const utils = trpc.useUtils();
+  const matchesQuery = trpc.incomingDevice.listMatchesForNode.useQuery(
+    { orgId, siteGroupId, deviceKey: device?.deviceKey ?? '' },
+    { enabled: open && isUnregistered && Boolean(device?.deviceKey) },
+  );
+
+  const [assigningId, setAssigningId] = React.useState<string | null>(null);
+  const assignMutation = trpc.incomingDevice.assignToNode.useMutation({
+    onSuccess: () => {
+      void utils.device.list.invalidate();
+      void utils.incomingDevice.listForSiteGroup.invalidate();
+      void utils.incomingDevice.listMatchesForNode.invalidate();
+      toast({ title: 'Device assigned successfully.', description: 'The node is now registered and bound to the discovered device.' });
+      onClose();
+    },
+    onSettled: () => setAssigningId(null),
+  });
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
@@ -174,6 +198,74 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
               </div>
             )}
           </section>
+          {/* Assign device — only shown for UNREGISTERED nodes */}
+          {isUnregistered && device?.deviceKey && (
+            <section>
+              <h3 className="mb-2 text-xs font-semibold uppercase text-muted-foreground flex items-center gap-1.5">
+                <Icons.Link className="h-3.5 w-3.5" />
+                Assign device
+              </h3>
+              {matchesQuery.isLoading ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground py-3">
+                  <Icons.Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Scanning for matching devices…</span>
+                </div>
+              ) : matchesQuery.isError ? (
+                <div className="flex items-center gap-2 text-xs text-destructive py-2">
+                  <Icons.AlertCircle className="h-3.5 w-3.5" />
+                  <span>Failed to load discovered devices.</span>
+                </div>
+              ) : matchesQuery.data && matchesQuery.data.length > 0 ? (
+                <div className="space-y-2">
+                  {matchesQuery.data.map((match) => {
+                    const isAssigning = assigningId === match.id && assignMutation.isPending;
+                    const lastSeen = match.lastSeenAt ? new Date(match.lastSeenAt) : null;
+                    const secondsAgo = lastSeen ? Math.max(0, Math.round((Date.now() - lastSeen.getTime()) / 1000)) : null;
+                    const relTime = secondsAgo === null ? '—' : secondsAgo < 60 ? `${secondsAgo}s ago` : secondsAgo < 3600 ? `${Math.floor(secondsAgo / 60)}m ago` : `${Math.floor(secondsAgo / 3600)}h ago`;
+                    return (
+                      <div key={match.id} className="flex items-center justify-between gap-3 rounded border bg-card px-3 py-2">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-xs font-semibold truncate">{match.hwid}</span>
+                            {match.firmwareTypeCode ? (
+                              <Badge variant="secondary" className="text-[10px] font-mono shrink-0">{match.firmwareTypeCode}</Badge>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-muted-foreground">
+                            Last seen: {relTime}
+                            {match.lastTopic ? <span className="ml-2 font-mono truncate max-w-[160px] inline-block align-bottom">{match.lastTopic}</span> : null}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isAssigning || assignMutation.isPending}
+                          onClick={() => {
+                            setAssigningId(match.id);
+                            assignMutation.mutate({ orgId, deviceKey: device.deviceKey, incomingId: match.id });
+                          }}
+                          className="shrink-0"
+                        >
+                          {isAssigning ? <Icons.Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icons.Link className="h-3.5 w-3.5 mr-1" />}
+                          Assign
+                        </Button>
+                      </div>
+                    );
+                  })}
+                  {assignMutation.isError ? (
+                    <div className="flex items-center gap-2 text-xs text-destructive mt-1">
+                      <Icons.AlertCircle className="h-3.5 w-3.5" />
+                      <span>{(assignMutation.error as { message?: string })?.message ?? 'Assignment failed.'}</span>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground rounded border bg-muted/30 px-3 py-3 leading-relaxed">
+                  No matching discovered devices yet — power on the hardware so it announces itself.
+                </p>
+              )}
+            </section>
+          )}
         </div>
 
         <DialogFooter>

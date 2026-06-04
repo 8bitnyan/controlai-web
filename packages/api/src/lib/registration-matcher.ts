@@ -1,4 +1,4 @@
-import { listDeviceTypes, type DiscoveredChild, type MatchPlan, type RegistrationDecisions } from '@controlai-web/shared-types';
+import { firmwareToDeviceTypeId, type DiscoveredChild, type MatchPlan, type RegistrationDecisions } from '@controlai-web/shared-types';
 
 type MatcherDevice = {
   deviceKey: string;
@@ -7,16 +7,6 @@ type MatcherDevice = {
   createdAt: Date;
   portBindings: unknown;
 };
-
-function firmwareToDeviceTypeId(firmwareTypeCode: string): string | null {
-  const candidates = listDeviceTypes({ category: 'sensor' })
-    .filter((m) => m.firmwareTypeIds.includes(firmwareTypeCode))
-    .map((m) => m.id)
-    .sort();
-  if (candidates.length === 0) return null;
-  if (candidates.length > 1) console.warn({ event: 'firmware-type-multiclaim', firmwareTypeCode, candidates });
-  return candidates[0] ?? null;
-}
 
 export function proposeRegistrationMatch(shadows: MatcherDevice[], discovered: DiscoveredChild[], lastKnownDecisions?: RegistrationDecisions | null): MatchPlan {
   const unknownTypes = discovered.filter((d) => !firmwareToDeviceTypeId(d.firmwareTypeCode));
