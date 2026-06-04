@@ -4,7 +4,7 @@ import { useMemo, useState, useRef, useEffect } from 'react';
 import { ChevronRight, ChevronDown, Radio, RadioTower, CircleDot, CircleOff, FileJson, RefreshCw, Trash2 } from 'lucide-react';
 import { trpc } from '@/lib/trpc/client';
 import { isBrokerMessage, useSiteInbound } from '@/hooks/use-site-inbound';
-import { getDeviceType, listDeviceTypes } from '@controlai-web/shared-types';
+import { firmwareToDeviceTypeId, getDeviceType } from '@controlai-web/shared-types';
 import { cn } from '@/lib/utils';
 
 
@@ -77,15 +77,13 @@ function prettifyJson(value: unknown): string {
 
 /**
  * Look up a registered DeviceType that claims the given firmware-type code in
- * its `firmwareTypeIds[]`. Returns null for unknown codes. We sweep all
- * categories (not just `sensor`) because boards can be gateways too —
- * server-side `firmwareToDeviceTypeId` filters by sensor for matching logic;
- * the tree display has no such constraint.
+ * its `firmwareTypeIds[]`. Returns null for unknown codes. Uses the shared
+ * `firmwareToDeviceTypeId` helper which sweeps all categories.
  */
 function lookupDeviceTypeByFirmwareCode(code: string | null | undefined) {
   if (!code) return null;
-  const matches = listDeviceTypes().filter((m) => m.firmwareTypeIds.includes(code));
-  return matches[0] ?? null;
+  const id = firmwareToDeviceTypeId(code);
+  return id ? (getDeviceType(id) ?? null) : null;
 }
 
 interface LiveReading {

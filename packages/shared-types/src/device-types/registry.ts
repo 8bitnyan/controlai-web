@@ -90,4 +90,28 @@ export function __resetRegistryForTests(): void {
   __resetCodeRegistryForTests();
 }
 
+/**
+ * Resolve a firmware type code (the `type` field in `IncomingDevice.lastPayloadSnippet`)
+ * to a device-type ID via the device-type registry's `firmwareTypeIds` arrays.
+ *
+ * Searches **all** categories (sensor + gateway + …) so that both sensor boards and
+ * gateway boards can be matched from a single helper. Returns `null` when no registered
+ * manifest claims the code (or when code is null/empty).
+ *
+ * Extracted from the private copy in `registration-matcher.ts` and the inline version
+ * in `device-tree.tsx` so both can share identical logic.
+ */
+export function firmwareToDeviceTypeId(firmwareTypeCode: string | null | undefined): string | null {
+  if (!firmwareTypeCode) return null;
+  const candidates = listDeviceTypes()
+    .filter((m) => m.firmwareTypeIds.includes(firmwareTypeCode))
+    .map((m) => m.id)
+    .sort();
+  if (candidates.length === 0) return null;
+  if (candidates.length > 1) {
+    console.warn({ event: 'firmware-type-multiclaim', firmwareTypeCode, candidates });
+  }
+  return candidates[0] ?? null;
+}
+
 export { getDeviceType, listDeviceTypes, assertKnownDeviceType, injectImplicitPipelinePorts, seedRuntimeFromCode };

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from '../../root';
+import { registerDeviceType, __resetRegistryForTests } from '@controlai-web/shared-types';
 
 vi.mock('../../lib/pool-descendants', () => ({ descendantsOfPool: vi.fn() }));
 
@@ -20,6 +21,7 @@ function makePrisma(role: 'OWNER' | 'MEMBER' = 'OWNER') {
     },
     device: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
     broker: { findMany: vi.fn() },
+    auditLog: { create: vi.fn().mockResolvedValue({}) },
     $transaction: vi.fn(async (fn: (tx: any) => Promise<unknown>) => fn(tx)),
     __tx: tx,
   };
@@ -168,6 +170,175 @@ describe('incomingDevice router', () => {
     await expect(
       makeCaller(p).incomingDevice.register({ orgId: ORG_ID, incomingId: 'in1', siteId: 'siteB', deviceTypeId: 'dt1', name: 'Pump-01' }),
     ).rejects.toHaveProperty('message', '선택한 현장은 이 브로커 풀에 속하지 않습니다');
+  });
+
+  // ── listMatchesForNode ──────────────────────────────────────────────────────
+
+  describe('listMatchesForNode', () => {
+    beforeEach(() => {
+      __resetRegistryForTests();
+      registerDeviceType({
+        id: 'daejak-vm',
+        displayName: 'Daejak VM',
+        manufacturer: 'Daejak',
+        model: 'VM1',
+        category: 'sensor',
+        firmwareTypeIds: ['MODULES_VM'],
+        ports: [],
+        constraints: { minIntervalMs: 100 },
+        defaultSignal: { rateMs: 1000, format: 'json', units: 'value', range: { min: 0, max: 100 } },
+        datasheet: { certifications: [] },
+        registrationHints: { expectedChildTypeIds: [] },
+        visual: { iconRef: 'Box', accentColor: '#888888' },
+      });
+      registerDeviceType({
+        id: 'core-generic-gateway',
+        displayName: 'Gateway',
+        manufacturer: 'Core',
+        model: 'GW',
+        category: 'gateway',
+        firmwareTypeIds: ['MAIN'],
+        ports: [],
+        constraints: { minIntervalMs: 100 },
+        defaultSignal: { rateMs: 1000, format: 'json', units: 'value', range: { min: 0, max: 100 } },
+        datasheet: { certifications: [] },
+        registrationHints: { expectedChildTypeIds: [] },
+        visual: { iconRef: 'Router', accentColor: '#3b82f6' },
+      });
+    });
+
+    it('returns only strictly matching NEW discovered rows', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({
+        deviceKey: 'dev1',
+        deviceTypeId: 'daejak-vm',
+        siteId: 'sg1',
+        registrationState: 'UNREGISTERED',
+        realUuid: null,
+      });
+      p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+      // Three candidates: matching, wrong type, and no type
+      p.incomingDevice.findMany.mockResolvedValue([
+        { id: 'in1', hwid: 'HW-1', lastPayloadSnippet: { type: 'MODULES_VM' }, lastSeenAt: new Date('2026-01-01'), lastTopic: 'test/1', status: 'NEW', rootBrokerId: 'broker1' },
+        { id: 'in2', hwid: 'HW-2', lastPayloadSnippet: { type: 'MAIN' }, lastSeenAt: new Date('2026-01-01'), lastTopic: 'test/2', status: 'NEW', rootBrokerId: 'broker1' },
+        { id: 'in3', hwid: 'HW-3', lastPayloadSnippet: null, lastSeenAt: new Date('2026-01-01'), lastTopic: null, status: 'NEW', rootBrokerId: 'broker1' },
+      ]);
+
+      const result = await makeCaller(p).incomingDevice.listMatchesForNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' });
+
+      expect(result).toHaveLength(1);
+      expect(result[0]?.id).toBe('in1');
+      expect(result[0]?.hwid).toBe('HW-1');
+      expect(result[0]?.firmwareTypeCode).toBe('MODULES_VM');
+    });
+
+    it('returns empty array when device is not UNREGISTERED', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({
+        deviceKey: 'dev1',
+        deviceTypeId: 'daejak-vm',
+        siteId: 'sg1',
+        registrationState: 'REGISTERED',
+        realUuid: 'HW-X',
+      });
+
+      const result = await makeCaller(p).incomingDevice.listMatchesForNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' });
+      expect(result).toEqual([]);
+      expect(p.incomingDevice.findMany).not.toHaveBeenCalled();
+    });
+
+    it('returns empty array when no brokers in site group', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'UNREGISTERED', realUuid: null });
+      p.broker.findMany.mockResolvedValue([]);
+
+      const result = await makeCaller(p).incomingDevice.listMatchesForNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' });
+      expect(result).toEqual([]);
+    });
+
+    it('throws NOT_FOUND when device key is unknown', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue(null);
+      await expect(makeCaller(p).incomingDevice.listMatchesForNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'missing' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+  });
+
+  // ── assignToNode ─────────────────────────────────────────────────────────────
+
+  describe('assignToNode', () => {
+    beforeEach(() => {
+      __resetRegistryForTests();
+      registerDeviceType({
+        id: 'daejak-vm',
+        displayName: 'Daejak VM',
+        manufacturer: 'Daejak',
+        model: 'VM1',
+        category: 'sensor',
+        firmwareTypeIds: ['MODULES_VM'],
+        ports: [],
+        constraints: { minIntervalMs: 100 },
+        defaultSignal: { rateMs: 1000, format: 'json', units: 'value', range: { min: 0, max: 100 } },
+        datasheet: { certifications: [] },
+        registrationHints: { expectedChildTypeIds: [] },
+        visual: { iconRef: 'Box', accentColor: '#888888' },
+      });
+    });
+
+    it('registers device, marks incoming LINKED, and writes audit', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'UNREGISTERED', realUuid: null });
+      p.incomingDevice.findUnique.mockResolvedValue({ id: 'in1', hwid: 'HW-1', rootBrokerId: 'broker1', status: 'NEW', lastPayloadSnippet: { type: 'MODULES_VM' } });
+      p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+      const pool = await import('../../lib/pool-descendants');
+      vi.mocked(pool.descendantsOfPool).mockResolvedValue(['broker1']);
+      p.__tx.device.update.mockResolvedValue({ deviceKey: 'dev1', registrationState: 'REGISTERED', realUuid: 'HW-1' });
+      p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in1', status: 'LINKED', linkedDeviceId: 'dev1' });
+
+      await makeCaller(p).incomingDevice.assignToNode({ orgId: ORG_ID, deviceKey: 'dev1', incomingId: 'in1' });
+
+      expect(p.$transaction).toHaveBeenCalledTimes(1);
+      expect(p.__tx.device.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { deviceKey: 'dev1' },
+        data: expect.objectContaining({ realUuid: 'HW-1', registrationState: 'REGISTERED', registeredByUserId: 'u' }),
+      }));
+      expect(p.__tx.incomingDevice.update).toHaveBeenCalledWith({
+        where: { id: 'in1' },
+        data: { status: 'LINKED', linkedDeviceId: 'dev1' },
+      });
+    });
+
+    it('rejects already-registered device', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'REGISTERED', realUuid: 'HW-X' });
+      await expect(makeCaller(p).incomingDevice.assignToNode({ orgId: ORG_ID, deviceKey: 'dev1', incomingId: 'in1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('rejects incoming with status != NEW', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'UNREGISTERED', realUuid: null });
+      p.incomingDevice.findUnique.mockResolvedValue({ id: 'in1', hwid: 'HW-1', rootBrokerId: 'broker1', status: 'LINKED', lastPayloadSnippet: { type: 'MODULES_VM' } });
+      await expect(makeCaller(p).incomingDevice.assignToNode({ orgId: ORG_ID, deviceKey: 'dev1', incomingId: 'in1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('rejects firmware type mismatch', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'UNREGISTERED', realUuid: null });
+      p.incomingDevice.findUnique.mockResolvedValue({ id: 'in1', hwid: 'HW-1', rootBrokerId: 'broker1', status: 'NEW', lastPayloadSnippet: { type: 'MAIN' } });
+      p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+      const pool = await import('../../lib/pool-descendants');
+      vi.mocked(pool.descendantsOfPool).mockResolvedValue(['broker1']);
+      await expect(makeCaller(p).incomingDevice.assignToNode({ orgId: ORG_ID, deviceKey: 'dev1', incomingId: 'in1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('rejects incoming from a different broker pool', async () => {
+      const p = makePrisma();
+      p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', deviceTypeId: 'daejak-vm', siteId: 'sg1', registrationState: 'UNREGISTERED', realUuid: null });
+      p.incomingDevice.findUnique.mockResolvedValue({ id: 'in1', hwid: 'HW-1', rootBrokerId: 'other-pool', status: 'NEW', lastPayloadSnippet: { type: 'MODULES_VM' } });
+      p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+      const pool = await import('../../lib/pool-descendants');
+      vi.mocked(pool.descendantsOfPool).mockResolvedValue(['broker1']);
+      await expect(makeCaller(p).incomingDevice.assignToNode({ orgId: ORG_ID, deviceKey: 'dev1', incomingId: 'in1' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
   });
 
   it('sweep deletes only NEW and DISMISSED statuses', async () => {

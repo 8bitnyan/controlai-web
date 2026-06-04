@@ -1,11 +1,12 @@
 import { IncomingDeviceStatus, type PrismaClient } from '@controlai-web/db';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { firmwareToDeviceTypeId } from '@controlai-web/shared-types';
 import { descendantsOfPool } from '../lib/pool-descendants';
 import { listUnregisteredDevicesInPool } from '../lib/list-unregistered-devices-in-pool';
 import { ownerAdminProcedure, router } from '../trpc';
 
-type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction'> & Pick<PrismaClient, 'broker'>;
+type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction' | 'broker' | 'auditLog'>;
 
 async function assertSiteInPoolOrThrow(prisma: Pick<PrismaClient, 'broker'>, rootBrokerId: string, siteId: string) {
   const descendantBrokerIds = await descendantsOfPool(rootBrokerId, prisma);
@@ -173,6 +174,135 @@ export const incomingDeviceRouter = router({
         },
       });
       return { deleted: result.count };
+    }),
+
+  /**
+   * List discovered IncomingDevice rows (status NEW) that strictly match the
+   * firmware type of the given UNREGISTERED canvas node. Used by the canvas
+   * node detail dialog to offer an "Assign device" section.
+   */
+  listMatchesForNode: ownerAdminProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string(), deviceKey: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const device = await ctx.prisma.device.findUnique({ where: { deviceKey: input.deviceKey } });
+      if (!device) throw new TRPCError({ code: 'NOT_FOUND', message: 'Device not found' });
+
+      if (device.registrationState !== 'UNREGISTERED') return [];
+
+      // Collect all broker IDs under this SiteGroup (same pool scoping as listForSiteGroup)
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      if (brokers.length === 0) return [];
+      const brokerIds = brokers.map((b) => b.id);
+
+      const allNew = await ctx.prisma.incomingDevice.findMany({
+        where: {
+          rootBrokerId: { in: brokerIds },
+          status: 'NEW',
+        },
+        orderBy: { lastSeenAt: 'desc' },
+      });
+
+      // Strict firmware-type match: snippet.type must resolve to device.deviceTypeId
+      const matches = allNew.filter((row) => {
+        const snippet = row.lastPayloadSnippet as Record<string, unknown> | null | undefined;
+        const code = typeof snippet?.type === 'string' ? snippet.type : null;
+        return code !== null && firmwareToDeviceTypeId(code) === device.deviceTypeId;
+      });
+
+      return matches.map((row) => {
+        const snippet = row.lastPayloadSnippet as Record<string, unknown> | null | undefined;
+        const firmwareTypeCode = typeof snippet?.type === 'string' ? snippet.type : null;
+        return {
+          id: row.id,
+          hwid: row.hwid,
+          firmwareTypeCode,
+          lastSeenAt: row.lastSeenAt,
+          lastTopic: row.lastTopic,
+        };
+      });
+    }),
+
+  /**
+   * Bind a discovered IncomingDevice to an UNREGISTERED canvas node's Device
+   * row in a single transaction. Guards enforce: device is UNREGISTERED, incoming
+   * is NEW, incoming pool root is in device's site group, firmware types match.
+   */
+  assignToNode: ownerAdminProcedure
+    .input(z.object({ orgId: z.string(), deviceKey: z.string(), incomingId: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const device = await ctx.prisma.device.findUnique({ where: { deviceKey: input.deviceKey } });
+      if (!device) throw new TRPCError({ code: 'NOT_FOUND', message: 'Device not found' });
+
+      if (device.registrationState !== 'UNREGISTERED' || device.realUuid !== null) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: '이미 등록된 디바이스에는 연결할 수 없습니다' });
+      }
+
+      const incoming = await ctx.prisma.incomingDevice.findUnique({ where: { id: input.incomingId } });
+      if (!incoming) throw new TRPCError({ code: 'NOT_FOUND', message: 'IncomingDevice not found' });
+
+      if (incoming.status !== 'NEW') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: '이미 연결된 디바이스는 할당할 수 없습니다' });
+      }
+
+      // Pool root must be under the device's site group
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: device.siteId },
+        select: { id: true },
+      });
+      const brokerIds = brokers.map((b) => b.id);
+      // Check that incoming.rootBrokerId is one of the brokers in the site group,
+      // or is a descendant of any of them.
+      const poolDescendantIds = await Promise.all(brokerIds.map((id) => descendantsOfPool(id, ctx.prisma)));
+      const allPoolIds = new Set(brokerIds.concat(poolDescendantIds.flat()));
+      if (!allPoolIds.has(incoming.rootBrokerId)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: '다른 브로커 풀의 디바이스에는 연결할 수 없습니다' });
+      }
+
+      // Strict firmware-type match
+      const snippet = incoming.lastPayloadSnippet as Record<string, unknown> | null | undefined;
+      const code = typeof snippet?.type === 'string' ? snippet.type : null;
+      if (!code || firmwareToDeviceTypeId(code) !== device.deviceTypeId) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: '펌웨어 타입이 일치하지 않아 할당할 수 없습니다' });
+      }
+
+      const now = new Date();
+      const userId = ctx.session.user.id;
+
+      const result = await ctx.prisma.$transaction(async (tx) => {
+        const updatedDevice = await tx.device.update({
+          where: { deviceKey: device.deviceKey },
+          data: {
+            realUuid: incoming.hwid,
+            registrationState: 'REGISTERED',
+            registeredAt: now,
+            registeredByUserId: userId,
+          },
+        });
+
+        const updatedIncoming = await tx.incomingDevice.update({
+          where: { id: incoming.id },
+          data: { status: 'LINKED', linkedDeviceId: device.deviceKey },
+        });
+
+        return { device: updatedDevice, incomingDevice: updatedIncoming };
+      });
+
+      // Audit log (fire-and-forget — failures must not block the mutation response)
+      ctx.prisma.auditLog.create({
+        data: {
+          orgId: input.orgId,
+          userId,
+          action: 'device.assign-discovered',
+          targetId: device.deviceKey,
+          targetType: 'device',
+          metadata: { incomingId: incoming.id, hwid: incoming.hwid, deviceTypeId: device.deviceTypeId },
+        },
+      }).catch((err: unknown) => console.error('[assignToNode] audit write failed', err));
+
+      return result;
     }),
 
   sweep: ownerAdminProcedure

@@ -3,6 +3,7 @@ import { DeviceType } from '../schema';
 import {
   __resetRegistryForTests,
   assertKnownDeviceType,
+  firmwareToDeviceTypeId,
   getDeviceType,
   listDeviceTypes,
   registerDeviceType,
@@ -125,5 +126,42 @@ describe('registry', () => {
     registerDeviceType(sensor);
     __resetRegistryForTests();
     expect(listDeviceTypes()).toEqual([]);
+  });
+
+  // ── firmwareToDeviceTypeId ─────────────────────────────────────────────────
+
+  describe('firmwareToDeviceTypeId', () => {
+    it('returns null for unknown firmware code', () => {
+      registerDeviceType(sensor);
+      expect(firmwareToDeviceTypeId('UNKNOWN')).toBeNull();
+    });
+
+    it('returns null for null/empty input', () => {
+      registerDeviceType(sensor);
+      expect(firmwareToDeviceTypeId(null)).toBeNull();
+      expect(firmwareToDeviceTypeId(undefined)).toBeNull();
+      expect(firmwareToDeviceTypeId('')).toBeNull();
+    });
+
+    it('resolves sensor firmware code to sensor device type id', () => {
+      registerDeviceType(sensor); // firmwareTypeIds: ['F1']
+      expect(firmwareToDeviceTypeId('F1')).toBe('core-generic-sensor');
+    });
+
+    it('resolves gateway firmware code to gateway device type id', () => {
+      registerDeviceType(gateway); // firmwareTypeIds: ['GW']
+      expect(firmwareToDeviceTypeId('GW')).toBe('core-generic-gateway');
+    });
+
+    it('searches all categories, not just sensor', () => {
+      registerDeviceType(sensor);
+      registerDeviceType(gateway);
+      expect(firmwareToDeviceTypeId('F1')).toBe('core-generic-sensor');
+      expect(firmwareToDeviceTypeId('GW')).toBe('core-generic-gateway');
+    });
+
+    it('returns null when registry is empty', () => {
+      expect(firmwareToDeviceTypeId('ANYTHING')).toBeNull();
+    });
   });
 });
