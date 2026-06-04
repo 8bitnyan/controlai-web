@@ -4,10 +4,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NodeDetailDialog } from '../nodes/node-detail-dialog';
 
 // ── trpc mock ──────────────────────────────────────────────────────────────────
-const mockInvalidate = vi.fn();
-const mockMutate = vi.fn();
-const mockListMatchesQuery = vi.fn();
-const mockAssignMutation = vi.fn();
+// vi.mock factories are hoisted to the top of the file, so vi.hoisted() is needed
+// to ensure these mock functions are initialised before the factory runs.
+const { mockInvalidate, mockMutate, mockListMatchesQuery, mockAssignMutation } = vi.hoisted(() => ({
+  mockInvalidate: vi.fn(),
+  mockMutate: vi.fn(),
+  mockListMatchesQuery: vi.fn(),
+  mockAssignMutation: vi.fn(),
+}));
 
 vi.mock('@/lib/trpc/client', () => ({
   trpc: {

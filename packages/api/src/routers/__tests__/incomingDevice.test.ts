@@ -198,7 +198,7 @@ describe('incomingDevice router', () => {
         model: 'GW',
         category: 'gateway',
         firmwareTypeIds: ['MAIN'],
-        ports: [],
+        ports: [{ id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] }],
         constraints: { minIntervalMs: 100 },
         defaultSignal: { rateMs: 1000, format: 'json', units: 'value', range: { min: 0, max: 100 } },
         datasheet: { certifications: [] },
