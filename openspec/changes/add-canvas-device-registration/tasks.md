@@ -9,7 +9,7 @@ last_updated: 2026-06-04T07:29:21.150Z
 ## 0. Preflight
 
 - [ ] 0.1 Confirm `IncomingDevice.lastPayloadSnippet` carries the firmware `type` for live‑discovered rows (see `apps/mqtt-bridge/src/mqtt-manager.ts` snippet write + `device-tree.tsx` `firmwareTypeCode` extraction). Block if the field is unavailable.
-- [ ] 0.2 Confirm `descendantsOfPool` + the `brokers under siteGroup` query pattern used by `incomingDevice.listForSiteGroup` (`packages/api/src/routers/incomingDevice.ts`).
+- [x] 0.2 Confirm `descendantsOfPool` + the `brokers under siteGroup` query pattern used by `incomingDevice.listForSiteGroup` (`packages/api/src/routers/incomingDevice.ts`).
 - [ ] 0.3 Confirm `.slash/design/DESIGN.md` palette/border tokens for the hatch overlay.
 
 ## 1. Shared helper
@@ -28,13 +28,13 @@ last_updated: 2026-06-04T07:29:21.150Z
 
 ## 3. Web — construction overlay
 
-- [ ] 3.1 In `apps/web/components/canvas/nodes/device-node.tsx`, when `isUnregistered`, render a `pointer-events-none` absolutely‑positioned rounded diagonal hatch overlay (CSS `repeating-linear-gradient`, low opacity, muted/border token) layered above the card background and below content; keep existing dashed border. No change for other states.
+- [x] 3.1 In `apps/web/components/canvas/nodes/device-node.tsx`, when `isUnregistered`, render a `pointer-events-none` absolutely‑positioned rounded diagonal hatch overlay (CSS `repeating-linear-gradient`, low opacity, muted/border token) layered above the card background and below content; keep existing dashed border. No change for other states.
 - [ ] 3.2 Update/extend `apps/web/components/canvas/__tests__/device-node.spec.tsx` to assert the overlay is present for `UNREGISTERED` and absent for `REGISTERED`.
 
 ## 4. Web — assign section in Node Detail dialog
 
 - [ ] 4.1 Pass `orgId`, `siteGroupId`, and the device's `deviceKey` (+ registrationState) from `DeviceNode` into `NodeDetailDialog` props.
-- [ ] 4.2 In `node-detail-dialog.tsx`, when the device is `UNREGISTERED`, render an "Assign device" section that runs `incomingDevice.listMatchesForNode`; list each match (short hwid, firmware code, last‑seen) with an **Assign** button; empty state copy when no matches. Hide the section entirely for non‑unregistered devices.
+- [x] 4.2 In `node-detail-dialog.tsx`, when the device is `UNREGISTERED`, render an "Assign device" section that runs `incomingDevice.listMatchesForNode`; list each match (short hwid, firmware code, last‑seen) with an **Assign** button; empty state copy when no matches. Hide the section entirely for non‑unregistered devices.
 - [ ] 4.3 Wire the **Assign** button to `incomingDevice.assignToNode`; on success show a success toast, invalidate `device.list` (`orgId`,`siteGroupId`) and `incomingDevice.listForSiteGroup`, and close the dialog. Handle/inline error on failure.
 - [ ] 4.4 Component test for the assign section: renders matches for an unregistered device, hidden for a registered device, Assign triggers the mutation + invalidations (mocked tRPC).
 

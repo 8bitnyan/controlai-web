@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { NodeData } from '@controlai-web/shared-types';
 import { trpc } from '@/lib/trpc/client';
+import { toast } from '@/components/ui/use-toast';
 
 type RawPort = {
   id: string;
@@ -100,6 +101,7 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
       void utils.device.list.invalidate();
       void utils.incomingDevice.listForSiteGroup.invalidate();
       void utils.incomingDevice.listMatchesForNode.invalidate();
+      toast({ title: 'Device assigned successfully.', description: 'The node is now registered and bound to the discovered device.' });
       onClose();
     },
     onSettled: () => setAssigningId(null),
