@@ -14,6 +14,7 @@ import { StatusBoard } from './widgets/status-board';
 import { LastNMessages } from './widgets/last-n-messages';
 import { CapacityGauge } from './widgets/capacity-gauge';
 import { SensorIoStream } from './widgets/sensor-io-stream';
+import { DeviceSignal } from './widgets/device-signal';
 import { LayoutDashboard } from 'lucide-react';
 
 interface DashboardGridProps {
@@ -57,7 +58,7 @@ export function DashboardGrid({
             }
             const widget = entry as WidgetConfig;
             const defaultW = widget?.type === 'sensor-io-stream' ? 12 : 4;
-            const defaultH = widget?.type === 'sensor-io-stream' ? 8 : 4;
+            const defaultH = widget?.type === 'sensor-io-stream' ? 8 : widget?.type === 'device-signal' ? 3 : 4;
             return {
               widget,
               layout: { i: widget.id, x: (i % 4) * 3, y: Infinity, w: defaultW, h: defaultH },
@@ -94,7 +95,7 @@ export function DashboardGrid({
 
   function handleAddWidget(widget: WidgetConfig) {
     const defaultW = widget.type === 'sensor-io-stream' ? 12 : 4;
-    const defaultH = widget.type === 'sensor-io-stream' ? 8 : 4;
+    const defaultH = widget.type === 'sensor-io-stream' ? 8 : widget.type === 'device-signal' ? 3 : 4;
     const newItem: PersistedLayout = {
       widget,
       layout: {
@@ -204,6 +205,8 @@ function WidgetContent({
       return <CapacityGauge orgId={orgId} instanceId={instanceId ?? ''} />;
     case 'sensor-io-stream':
       return <SensorIoStream orgId={orgId} siteGroupId={siteGroupId} />;
+    case 'device-signal':
+      return <DeviceSignal widget={widget} />;
     default:
       return null;
   }

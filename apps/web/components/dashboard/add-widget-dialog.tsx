@@ -38,6 +38,11 @@ const WIDGET_META: Record<WidgetType, { label: string; description: string; icon
     description: 'Live side-by-side view of simulator outbound and broker inbound messages',
     icon: '📡',
   },
+  'device-signal': {
+    label: 'Device Signal',
+    description: 'Live value, sparkline, and freshness indicator for a single device metric',
+    icon: '🔴',
+  },
 };
 
 interface AddWidgetDialogProps {

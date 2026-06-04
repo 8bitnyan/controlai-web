@@ -1,12 +1,15 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { trpc } from '@/lib/trpc/client';
 import { Button } from '@/components/ui/button';
 import { IncomingDevicesTable } from '@/components/brokers/incoming-devices-table';
 import { LinkToExistingDeviceModal } from '@/components/brokers/link-to-existing-device-modal';
-import { isIncomingDeviceUpsertedEvent, useSiteInbound } from '@/hooks/use-site-inbound';
+import { isIncomingDeviceUpsertedEvent, isBrokerMessage, useSiteInbound } from '@/hooks/use-site-inbound';
+import { useLiveTelemetryStore } from '@/stores/live-telemetry-store';
+import { LiveBrokerLog } from '@/components/brokers/live-broker-log';
+import type { SiteGroupInboundEvent } from '@controlai-web/shared-types';
 
 type Props = { params: Promise<{ orgId: string; projectId: string; siteId: string; brokerId: string }> };
 
@@ -37,6 +40,8 @@ export default function IncomingPage({ params }: Props) {
   const dismiss = (trpc as any).incomingDevice.dismiss?.useMutation?.({ onSuccess: () => void utils.incomingDevice.list.invalidate({ orgId, rootBrokerId: poolId }) });
   const pin = (trpc as any).incomingDevice.pin?.useMutation?.({ onSuccess: () => void utils.incomingDevice.list.invalidate({ orgId, rootBrokerId: poolId }) });
 
+  // Single EventSource for this page: handles both upsert invalidation AND
+  // populating the shared live-telemetry-store raw ring (for LiveBrokerLog).
   useSiteInbound({
     orgId,
     siteGroupId: siteId,
@@ -44,6 +49,12 @@ export default function IncomingPage({ params }: Props) {
     onMessage: (msg) => {
       if (isIncomingDeviceUpsertedEvent(msg)) {
         void utils.incomingDevice.list.invalidate({ orgId, rootBrokerId: poolId });
+        return;
+      }
+      if (isBrokerMessage(msg)) {
+        // Feed the shared ring so LiveBrokerLog can read it without opening
+        // its own EventSource.
+        useLiveTelemetryStore.getState().ingestRaw(msg as unknown as SiteGroupInboundEvent);
       }
     },
   });
@@ -79,6 +90,8 @@ export default function IncomingPage({ params }: Props) {
         statusFilter={filter}
         onStatusFilterToggle={() => setOnlyNew((v) => !v)}
       />
+
+      <LiveBrokerLog />
 
       <LinkToExistingDeviceModal
         open={linkOpen}

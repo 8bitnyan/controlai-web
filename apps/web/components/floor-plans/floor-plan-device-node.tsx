@@ -1,12 +1,12 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React from 'react';
 import type { NodeProps } from '@xyflow/react';
 import { cn } from '@/lib/utils';
 import type { FloorPlanViewMode } from '@controlai-web/shared-types';
-import { useCanvasStore, type SignalValue } from '@/stores/canvas-store';
 import { StatusDot } from '@/components/canvas/nodes/status-dot';
-import { NodeSparkline } from '@/components/canvas/nodes/node-sparkline';
+import { SeriesSparkline } from '@/components/canvas/nodes/series-sparkline';
+import { useLiveTelemetry } from '@/hooks/use-live-telemetry';
 
 export type FloorPlanDeviceNodeData = {
   deviceKey: string;
@@ -14,9 +14,6 @@ export type FloorPlanDeviceNodeData = {
   registrationState: 'UNREGISTERED' | 'REGISTERING' | 'REGISTERED' | 'ORPHANED';
   viewMode: FloorPlanViewMode;
 };
-
-const EMPTY_TELEMETRY: SignalValue[] = [];
-const FRESHNESS_WINDOW_MS = 30_000;
 
 // StatusDot expects a NodeStatus; map telemetry freshness to its closest equivalent.
 function toNodeStatus(isFresh: boolean): 'HEALTHY' | 'UNKNOWN' {
@@ -27,17 +24,11 @@ const FloorPlanDeviceNode = React.memo(function FloorPlanDeviceNode({ data: rawD
   const data = rawData as FloorPlanDeviceNodeData;
   const { deviceKey, name, registrationState, viewMode } = data;
 
-  // IMPORTANT: do NOT inline `?? []` in selector — new array each render causes infinite loop.
-  const telemetry =
-    useCanvasStore((s) => s.nodeDevices.get(deviceKey)?.telemetry) ?? EMPTY_TELEMETRY;
+  // useLiveTelemetry is keyed by deviceKey — the shared store is always written
+  // by deviceKey so values correctly appear on floor-plan nodes.
+  const { latest, series, isFresh } = useLiveTelemetry(deviceKey);
 
-  const isFresh = useMemo(() => {
-    if (telemetry.length === 0) return false;
-    const latest = telemetry[telemetry.length - 1]!;
-    return Date.now() - latest.ts <= FRESHNESS_WINDOW_MS;
-  }, [telemetry]);
-
-  const latestValue = telemetry.length > 0 ? telemetry[telemetry.length - 1]!.value : undefined;
+  const latestValue = latest?.value;
 
   const isDashed =
     registrationState === 'UNREGISTERED' || registrationState === 'ORPHANED';
@@ -83,7 +74,7 @@ const FloorPlanDeviceNode = React.memo(function FloorPlanDeviceNode({ data: rawD
           )}
         </div>
       </div>
-      <NodeSparkline canvasNodeId={deviceKey} />
+      <SeriesSparkline series={series} />
     </div>
   );
 });

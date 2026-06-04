@@ -7,7 +7,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 const {
   upsertMutateAsync,
   deleteMutateAsync,
-  useSiteInboundMock,
+  useSiteTelemetryMock,
   screenToFlowPositionMock,
   onNodeDragStopRef,
   onNodesChangeRef,
@@ -33,7 +33,7 @@ const {
   return {
     upsertMutateAsync: vi.fn(),
     deleteMutateAsync: vi.fn(),
-    useSiteInboundMock: vi.fn(),
+    useSiteTelemetryMock: vi.fn(),
     screenToFlowPositionMock: vi.fn((pos: { x: number; y: number }) => pos),
     onNodeDragStopRef,
     onNodesChangeRef,
@@ -134,23 +134,19 @@ vi.mock('@/lib/trpc/client', () => ({
   },
 }));
 
-// ─── useSiteInbound mock ──────────────────────────────────────────────────────
+// ─── useSiteTelemetry mock ────────────────────────────────────────────────────
 
-vi.mock('@/hooks/use-site-inbound', () => ({
-  useSiteInbound: (args: unknown) => useSiteInboundMock(args),
+vi.mock('@/hooks/use-site-telemetry', () => ({
+  useSiteTelemetry: (args: unknown) => {
+    useSiteTelemetryMock(args);
+    return { status: 'connected', getRawLog: () => [] };
+  },
 }));
 
 // ─── use-floor-plan-mode mock ─────────────────────────────────────────────────
 
 vi.mock('@/hooks/use-floor-plan-mode', () => ({
   useFloorPlanMode: (_id: string) => [modeRef.current, setModeMock],
-}));
-
-// ─── canvas-store mock ────────────────────────────────────────────────────────
-
-vi.mock('@/stores/canvas-store', () => ({
-  useCanvasStore: (selector: (s: { updateNodeTelemetry: () => void }) => unknown) =>
-    selector({ updateNodeTelemetry: vi.fn() }),
 }));
 
 // ─── Child component mocks ────────────────────────────────────────────────────
@@ -343,8 +339,8 @@ describe('FloorPlanEditor', () => {
     expect(deleteMutateAsync).not.toHaveBeenCalled();
   });
 
-  // 10.1.6 — 5 mode toggles → useSiteInbound called with same args each time (SSE opened once)
-  it('10.1.6: useSiteInbound is invoked with consistent args across mode toggles', async () => {
+  // 10.1.6 — 5 mode toggles → useSiteTelemetry called with consistent args (SSE opened once)
+  it('10.1.6: useSiteTelemetry is invoked with consistent args across mode toggles', async () => {
     renderEditor();
 
     const simpleBtn = screen.getByRole('button', { name: 'Simple' });
@@ -357,17 +353,16 @@ describe('FloorPlanEditor', () => {
       });
     }
 
-    // useSiteInbound should have been called at least once
-    expect(useSiteInboundMock).toHaveBeenCalled();
+    // useSiteTelemetry should have been called at least once
+    expect(useSiteTelemetryMock).toHaveBeenCalled();
 
-    // All calls must use the same orgId/siteGroupId/enabled — no reconnect
-    const calls = useSiteInboundMock.mock.calls;
-    const firstCall = (calls[0] ?? [])[0] as { orgId: string; siteGroupId: string; enabled: boolean };
+    // All calls must use the same orgId/siteId — no reconnect
+    const calls = useSiteTelemetryMock.mock.calls;
+    const firstCall = (calls[0] ?? [])[0] as { orgId: string; siteId: string };
     for (const [args] of calls) {
-      const a = args as { orgId: string; siteGroupId: string; enabled: boolean };
+      const a = args as { orgId: string; siteId: string };
       expect(a.orgId).toBe(firstCall.orgId);
-      expect(a.siteGroupId).toBe(firstCall.siteGroupId);
-      expect(a.enabled).toBe(true);
+      expect(a.siteId).toBe(firstCall.siteId);
     }
   });
 });

@@ -2,26 +2,35 @@ import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { NodeProps } from '@xyflow/react';
+import type { LiveTelemetrySnapshot } from '@/hooks/use-live-telemetry';
 
-// Mock NodeSparkline so it renders a testable element without real store logic.
-vi.mock('@/components/canvas/nodes/node-sparkline', () => ({
-  NodeSparkline: ({ canvasNodeId }: { canvasNodeId: string }) => (
-    <div data-testid="node-sparkline" data-canvas-node-id={canvasNodeId} />
+// ─── useLiveTelemetry mock ────────────────────────────────────────────────────
+
+const mockUseLiveTelemetry = vi.fn();
+
+vi.mock('@/hooks/use-live-telemetry', () => ({
+  useLiveTelemetry: (deviceKey: string) => mockUseLiveTelemetry(deviceKey),
+}));
+
+// ─── SeriesSparkline mock ─────────────────────────────────────────────────────
+
+vi.mock('@/components/canvas/nodes/series-sparkline', () => ({
+  SeriesSparkline: ({ series }: { series: unknown[] }) => (
+    <div data-testid="series-sparkline" data-series-length={series.length} />
   ),
 }));
 
-// StatusDot uses JSX without a direct React import (relies on the Next.js automatic
-// JSX transform). In the vitest/jsdom environment that transform is not applied to
-// third-party component files, so we stub it with a simple, self-contained element.
+// ─── StatusDot mock ───────────────────────────────────────────────────────────
+
 vi.mock('@/components/canvas/nodes/status-dot', () => ({
   StatusDot: ({ status, className }: { status: string; className?: string }) => (
     <span data-testid="status-dot" data-status={status} className={className} />
   ),
 }));
 
+// ─── Component import (after mocks) ──────────────────────────────────────────
+
 import FloorPlanDeviceNode, { type FloorPlanDeviceNodeData } from '../floor-plan-device-node';
-import { useCanvasStore } from '@/stores/canvas-store';
-import type { DeviceRow } from '@/stores/canvas-store';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -39,41 +48,44 @@ function makeNodeProps(data: FloorPlanDeviceNodeData): NodeProps {
   } as unknown as NodeProps;
 }
 
-function makeDevice(overrides: Partial<DeviceRow> = {}): DeviceRow {
+function makeFreshSnapshot(value: number, seriesLength = 3): LiveTelemetrySnapshot {
+  const now = Date.now();
+  const series = Array.from({ length: seriesLength }, (_, i) => ({
+    ts: now - (seriesLength - i) * 1000,
+    value: value + i,
+  }));
   return {
-    deviceKey: 'dev-1',
-    deviceTypeId: 'core-generic-sensor',
-    registrationState: 'REGISTERED',
-    shadowUuid: 'shadow-1',
-    simulationDesired: false,
-    config: {},
-    telemetry: [],
-    ...overrides,
+    latest: { ts: now - 2_000, value },
+    series,
+    lastTs: now - 2_000,
+    isFresh: true,
+  };
+}
+
+function makeStaleSnapshot(): LiveTelemetrySnapshot {
+  return {
+    latest: null,
+    series: [],
+    lastTs: 0,
+    isFresh: false,
   };
 }
 
 const DEVICE_KEY = 'dev-1';
-const FRESH_TS = Date.now() - 5_000; // 5 s ago — within the 30 s window
-const STALE_TS = Date.now() - 60_000; // 60 s ago — outside the window
 
-// ─── Store reset between tests ─────────────────────────────────────────────────
+// ─── Reset mock between tests ──────────────────────────────────────────────────
 
 beforeEach(() => {
-  useCanvasStore.setState({ nodeDevices: new Map() });
+  vi.clearAllMocks();
+  // Default: stale / no data
+  mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
 });
 
-// ─── Simple mode — fresh telemetry + REGISTERED ────────────────────────────────
+// ─── Simple mode ───────────────────────────────────────────────────────────────
 
 describe('Simple mode', () => {
-  it('renders green fill and solid outline when telemetry is fresh and state is REGISTERED', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'REGISTERED',
-        telemetry: [{ ts: FRESH_TS, value: 42 }],
-      }),
-    );
+  it('renders green fill and solid outline when telemetry is fresh and REGISTERED', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeFreshSnapshot(42));
 
     render(
       <FloorPlanDeviceNode
@@ -91,41 +103,8 @@ describe('Simple mode', () => {
     expect(pill).not.toHaveClass('border-dashed');
   });
 
-  it('renders green fill and solid outline when state is REGISTERING with fresh telemetry', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'REGISTERING',
-        telemetry: [{ ts: FRESH_TS, value: 1 }],
-      }),
-    );
-
-    render(
-      <FloorPlanDeviceNode
-        {...makeNodeProps({
-          deviceKey: DEVICE_KEY,
-          name: 'Sensor B',
-          registrationState: 'REGISTERING',
-          viewMode: 'simple',
-        })}
-      />,
-    );
-
-    const pill = screen.getByTestId('fp-node-pill');
-    expect(pill).toHaveClass('bg-green-500');
-    expect(pill).not.toHaveClass('border-dashed');
-  });
-
   it('renders gray fill and dashed outline when telemetry is stale and state is ORPHANED', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'ORPHANED',
-        telemetry: [{ ts: STALE_TS, value: 0 }],
-      }),
-    );
+    mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
 
     render(
       <FloorPlanDeviceNode
@@ -144,15 +123,6 @@ describe('Simple mode', () => {
   });
 
   it('renders gray fill and dashed outline for UNREGISTERED with no telemetry', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'UNREGISTERED',
-        telemetry: [],
-      }),
-    );
-
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
@@ -169,7 +139,7 @@ describe('Simple mode', () => {
     expect(pill).toHaveClass('border-dashed');
   });
 
-  it('does NOT render NodeSparkline', () => {
+  it('does NOT render SeriesSparkline in simple mode', () => {
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
@@ -181,14 +151,31 @@ describe('Simple mode', () => {
       />,
     );
 
-    expect(screen.queryByTestId('node-sparkline')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('series-sparkline')).not.toBeInTheDocument();
+  });
+
+  it('calls useLiveTelemetry with the node deviceKey', () => {
+    render(
+      <FloorPlanDeviceNode
+        {...makeNodeProps({
+          deviceKey: DEVICE_KEY,
+          name: 'Sensor',
+          registrationState: 'REGISTERED',
+          viewMode: 'simple',
+        })}
+      />,
+    );
+
+    expect(mockUseLiveTelemetry).toHaveBeenCalledWith(DEVICE_KEY);
   });
 });
 
-// ─── Detailed mode ─────────────────────────────────────────────────────────────
+// ─── Detailed mode — live device shows value + sparkline ─────────────────────
 
-describe('Detailed mode', () => {
-  it('renders the fp-node-detailed container', () => {
+describe('Detailed mode — live device', () => {
+  it('shows live value from useLiveTelemetry in the detail view', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeFreshSnapshot(98));
+
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
@@ -200,10 +187,12 @@ describe('Detailed mode', () => {
       />,
     );
 
-    expect(screen.getByTestId('fp-node-detailed')).toBeInTheDocument();
+    expect(screen.getByText('98')).toBeInTheDocument();
   });
 
-  it('renders NodeSparkline with the correct canvasNodeId', () => {
+  it('renders SeriesSparkline with series from useLiveTelemetry', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeFreshSnapshot(42, 5));
+
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
@@ -215,12 +204,32 @@ describe('Detailed mode', () => {
       />,
     );
 
-    const sparkline = screen.getByTestId('node-sparkline');
+    const sparkline = screen.getByTestId('series-sparkline');
     expect(sparkline).toBeInTheDocument();
-    expect(sparkline).toHaveAttribute('data-canvas-node-id', DEVICE_KEY);
+    expect(sparkline).toHaveAttribute('data-series-length', '5');
   });
 
-  it('shows the device name label', () => {
+  it('shows HEALTHY status dot when telemetry is fresh', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeFreshSnapshot(42));
+
+    render(
+      <FloorPlanDeviceNode
+        {...makeNodeProps({
+          deviceKey: DEVICE_KEY,
+          name: 'Temp Sensor',
+          registrationState: 'REGISTERED',
+          viewMode: 'detailed',
+        })}
+      />,
+    );
+
+    const dot = screen.getByTestId('status-dot');
+    expect(dot).toHaveAttribute('data-status', 'HEALTHY');
+  });
+
+  it('renders device name label', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeFreshSnapshot(42));
+
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
@@ -234,50 +243,38 @@ describe('Detailed mode', () => {
 
     expect(screen.getByText('Humidity Unit')).toBeInTheDocument();
   });
+});
 
-  it('shows the latest numeric value when telemetry is present', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'REGISTERED',
-        telemetry: [
-          { ts: STALE_TS, value: 10 },
-          { ts: FRESH_TS, value: 98 },
-        ],
-      }),
-    );
+// ─── Detailed mode — stale/offline device ─────────────────────────────────────
+
+describe('Detailed mode — stale/offline device', () => {
+  it('shows UNKNOWN status dot when isFresh is false', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
 
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
           deviceKey: DEVICE_KEY,
-          name: 'Sensor',
+          name: 'Offline Sensor',
           registrationState: 'REGISTERED',
           viewMode: 'detailed',
         })}
       />,
     );
 
-    expect(screen.getByText('98')).toBeInTheDocument();
+    const dot = screen.getByTestId('status-dot');
+    expect(dot).toHaveAttribute('data-status', 'UNKNOWN');
   });
 
-  it('still renders the pill with correct fill and outline in detailed mode', () => {
-    useCanvasStore.getState().setNodeDevice(
-      DEVICE_KEY,
-      makeDevice({
-        deviceKey: DEVICE_KEY,
-        registrationState: 'ORPHANED',
-        telemetry: [{ ts: STALE_TS, value: 0 }],
-      }),
-    );
+  it('renders gray pill fill when isFresh is false', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
 
     render(
       <FloorPlanDeviceNode
         {...makeNodeProps({
           deviceKey: DEVICE_KEY,
-          name: 'Offline',
-          registrationState: 'ORPHANED',
+          name: 'Offline Sensor',
+          registrationState: 'REGISTERED',
           viewMode: 'detailed',
         })}
       />,
@@ -285,6 +282,41 @@ describe('Detailed mode', () => {
 
     const pill = screen.getByTestId('fp-node-pill');
     expect(pill).toHaveClass('bg-gray-400');
-    expect(pill).toHaveClass('border-dashed');
+  });
+
+  it('does not render a numeric value when latest is null', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
+
+    render(
+      <FloorPlanDeviceNode
+        {...makeNodeProps({
+          deviceKey: DEVICE_KEY,
+          name: 'No Signal',
+          registrationState: 'REGISTERED',
+          viewMode: 'detailed',
+        })}
+      />,
+    );
+
+    // No numeric value span — only the name "No Signal" is visible text
+    expect(screen.queryByText(/^\d+(\.\d+)?$/)).not.toBeInTheDocument();
+  });
+
+  it('renders SeriesSparkline with empty series when stale', () => {
+    mockUseLiveTelemetry.mockReturnValue(makeStaleSnapshot());
+
+    render(
+      <FloorPlanDeviceNode
+        {...makeNodeProps({
+          deviceKey: DEVICE_KEY,
+          name: 'Offline',
+          registrationState: 'REGISTERED',
+          viewMode: 'detailed',
+        })}
+      />,
+    );
+
+    const sparkline = screen.getByTestId('series-sparkline');
+    expect(sparkline).toHaveAttribute('data-series-length', '0');
   });
 });

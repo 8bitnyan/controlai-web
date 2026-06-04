@@ -1,8 +1,34 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { router, orgProcedure } from '../trpc';
-import { callDaemon } from '../lib/daemon-client';
+import { callDaemon, DaemonError } from '../lib/daemon-client';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
+
+/**
+ * A single time-series reading row from the daemon TSDB.
+ * Either deviceKey or sensorId may be present depending on the daemon version.
+ */
+export interface Reading {
+  deviceKey?: string;
+  sensorId?: string;
+  value: number;
+  ts: string;
+}
+
+/** Map a raw daemon row (unknown shape) to a Reading defensively. */
+function toReading(raw: unknown): Reading | null {
+  if (raw === null || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const value = typeof row.value === 'number' ? row.value : Number(row.value);
+  const ts = typeof row.ts === 'string' ? row.ts : String(row.ts ?? '');
+  if (!Number.isFinite(value) || !ts) return null;
+  return {
+    ...(typeof row.deviceKey === 'string' ? { deviceKey: row.deviceKey } : {}),
+    ...(typeof row.sensorId === 'string' ? { sensorId: row.sensorId } : {}),
+    value,
+    ts,
+  };
+}
 
 const UPSTASH_REDIS_URL = process.env.UPSTASH_REDIS_URL;
 const UPSTASH_REDIS_TOKEN = process.env.UPSTASH_REDIS_TOKEN;
@@ -81,7 +107,14 @@ export const telemetryRouter = router({
 
   /**
    * Fetch historical telemetry from daemon TimescaleDB (range query).
-   * Returns raw rows; placeholder for future daemon tsdb query endpoint.
+   *
+   * Returns a typed discriminator:
+   *   { available: true,  rows: Reading[] }            — daemon responded with data (may be empty)
+   *   { available: false, reason: 'unprovisioned', rows: [] }  — broker has no controlaiTenantId yet
+   *   { available: false, reason: 'endpoint-missing', rows: [] } — daemon 404 (endpoint not deployed)
+   *   { available: false, reason: 'error', rows: [] }  — unexpected daemon/network error
+   *
+   * `rows` is always present so existing consumers (e.g. msg-rate-chart) keep working.
    */
   range: orgProcedure
     .input(
@@ -100,8 +133,7 @@ export const telemetryRouter = router({
       if (!broker) throw new TRPCError({ code: 'FORBIDDEN' });
 
       if (!broker.controlaiTenantId) {
-        // Not provisioned yet — return empty
-        return { rows: [] };
+        return { available: false, reason: 'unprovisioned' as const, rows: [] as Reading[] };
       }
 
       const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
@@ -114,7 +146,7 @@ export const telemetryRouter = router({
       }
 
       try {
-        const rows = await callDaemon<unknown[]>(
+        const raw = await callDaemon<unknown[]>(
           instance,
           `/v1/tenants/${broker.controlaiTenantId}/tsdb/query`,
           {
@@ -126,10 +158,17 @@ export const telemetryRouter = router({
             }),
           },
         );
-        return { rows: rows ?? [] };
-      } catch {
-        // Daemon may not support this endpoint yet
-        return { rows: [] };
+        const rows: Reading[] = (raw ?? []).flatMap((r) => {
+          const reading = toReading(r);
+          return reading ? [reading] : [];
+        });
+        return { available: true as const, rows };
+      } catch (err) {
+        if (err instanceof DaemonError && err.statusCode === 404) {
+          return { available: false, reason: 'endpoint-missing' as const, rows: [] as Reading[] };
+        }
+        console.error('[telemetry.range] Unexpected daemon error:', err);
+        return { available: false, reason: 'error' as const, rows: [] as Reading[] };
       }
     }),
 });

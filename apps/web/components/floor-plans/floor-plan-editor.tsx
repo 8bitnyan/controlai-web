@@ -12,8 +12,7 @@ import {
 } from '@xyflow/react';
 import { trpc } from '@/lib/trpc/client';
 import { useFloorPlanMode } from '@/hooks/use-floor-plan-mode';
-import { useSiteInbound } from '@/hooks/use-site-inbound';
-import { useCanvasStore } from '@/stores/canvas-store';
+import { useSiteTelemetry } from '@/hooks/use-site-telemetry';
 import { pctToPx, pxToPct } from '@/lib/floor-plan/coords';
 import FloorPlanDeviceNode, {
   type FloorPlanDeviceNodeData,
@@ -199,25 +198,10 @@ function InnerEditor({ orgId, siteId, floorPlan }: InnerEditorProps) {
     );
   }, [editMode]);
 
-  // ── SSE — mounted ONCE; independent of view mode ──────────────────────────
-
-  const updateNodeTelemetry = useCanvasStore((s) => s.updateNodeTelemetry);
-
-  useSiteInbound({
-    orgId,
-    siteGroupId: siteId,
-    enabled: true,
-    onMessage: (msg) => {
-      if (!msg) return;
-      const readings = (msg as { readings?: Array<{ sensorId: string; value: number; ts?: number }> }).readings;
-      for (const reading of readings ?? []) {
-        updateNodeTelemetry(reading.sensorId, 'ok', 0, {
-          ts: reading.ts ?? Date.now(),
-          value: reading.value,
-        });
-      }
-    },
-  });
+  // ── SSE — mounted ONCE via shared provider; fans into live-telemetry store ──
+  // useSiteTelemetry opens ONE EventSource and resolves sensorId→deviceKey so
+  // floor-plan nodes read from the shared store keyed by deviceKey (not canvasNodeId).
+  useSiteTelemetry({ orgId, siteId });
 
   // ── Node changes (position via drag) ─────────────────────────────────────
 
