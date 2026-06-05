@@ -340,6 +340,61 @@ function ClaimSection({ orgId, siteGroupId, deviceKey, nodePosition, onBindSucce
   );
 }
 
+// ── Unregister section ────────────────────────────────────────────────────────
+
+interface UnregisterSectionProps {
+  orgId: string;
+  siteGroupId: string;
+  deviceKey: string;
+  onSuccess: () => void;
+}
+
+function UnregisterSection({ orgId, siteGroupId, deviceKey, onSuccess }: UnregisterSectionProps) {
+  const utils = trpc.useUtils();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const unbindMutation = (trpc.incomingDevice.unbindNode.useMutation as any)({
+    onSuccess: () => {
+      toast.success('디바이스 등록이 해제되었습니다. 보드가 다시 연결 후보로 나타납니다.');
+      void utils.device.list.invalidate({ orgId, siteGroupId });
+      void utils.incomingDevice.listClaimCandidates.invalidate({ orgId, siteGroupId });
+      void utils.incomingDevice.listForSiteGroup.invalidate({ orgId, siteGroupId });
+      onSuccess();
+    },
+    onError: (err: Error) => {
+      toast.error('등록 해제 실패', { description: err.message });
+    },
+  }) as { mutate: (input: { orgId: string; siteGroupId: string; deviceKey: string }) => void; isPending: boolean };
+
+  return (
+    <section data-testid="unregister-section">
+      <h3 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">디바이스 등록 해제</h3>
+      <div className="rounded border border-destructive/40 bg-destructive/5 px-3 py-3 space-y-2">
+        <p className="text-xs text-muted-foreground">
+          이 노드는 <strong>REGISTERED</strong> 상태입니다. 등록 해제를 하면 물리 보드와의 바인딩이 해제되어 캔버스 노드는 그대로 유지되면서 <strong>UNREGISTERED</strong> 상태로 돌아갑니다.
+        </p>
+        <p className="text-xs text-muted-foreground">
+          연결된 물리 보드는 다시 연결 후보로 표시되고, 시뮬레이션이 재개됩니다. 하드웨어(인증서·그룹 ID)에는 영향이 없습니다.
+        </p>
+        <Button
+          size="sm"
+          variant="destructive"
+          className="h-7 px-3 text-xs"
+          disabled={unbindMutation.isPending}
+          onClick={() => unbindMutation.mutate({ orgId, siteGroupId, deviceKey })}
+          data-testid="unregister-button"
+        >
+          {unbindMutation.isPending ? (
+            <Icons.Loader2 className="mr-1 h-3 w-3 animate-spin" />
+          ) : (
+            <Icons.Unlink className="mr-1 h-3 w-3" />
+          )}
+          등록 해제
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 // ── Orphan / reset-binding section ────────────────────────────────────────────
 
 interface OrphanSectionProps {
@@ -413,6 +468,12 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
     siteGroupId != null &&
     (deviceKey ?? device?.deviceKey) != null;
 
+  const showUnregisterSection =
+    device?.registrationState === 'REGISTERED' &&
+    orgId != null &&
+    siteGroupId != null &&
+    (deviceKey ?? device?.deviceKey) != null;
+
   const showOrphanSection =
     device?.registrationState === 'ORPHANED' &&
     orgId != null &&
@@ -470,6 +531,16 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
               deviceKey={deviceKey ?? device!.deviceKey}
               nodePosition={nodePosition ?? { x: 0, y: 0 }}
               onBindSuccess={onClose}
+            />
+          ) : null}
+
+          {/* Unregister — only for REGISTERED nodes when context is available */}
+          {showUnregisterSection ? (
+            <UnregisterSection
+              orgId={orgId!}
+              siteGroupId={siteGroupId!}
+              deviceKey={deviceKey ?? device!.deviceKey}
+              onSuccess={onClose}
             />
           ) : null}
 

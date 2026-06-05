@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from '../../root';
+import { writeAudit } from '../../lib/audit-writer';
 
 vi.mock('../../lib/pool-descendants', () => ({ descendantsOfPool: vi.fn() }));
 vi.mock('../../lib/daemon-client', () => ({ callDaemon: vi.fn() }));
+vi.mock('../../lib/audit-writer', () => ({ writeAudit: vi.fn().mockResolvedValue(undefined) }));
 
 const ORG_ID = 'cmorg000000000000000000001';
 
@@ -419,5 +421,141 @@ describe('incomingDevice router', () => {
     await expect(
       makeCaller(p).incomingDevice.resetOrphanedBinding({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev-orphan' }),
     ).resolves.toEqual({ released: true, incomingId: 'in-orphan' });
+  });
+
+  // ── unbindNode ─────────────────────────────────────────────────────────────
+
+  it('unbindNode returns REGISTERED device to UNREGISTERED and releases linked IncomingDevice to NEW', async () => {
+    vi.mocked(writeAudit).mockResolvedValue(undefined);
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev-reg',
+      registrationState: 'REGISTERED',
+      realUuid: 'HW-PRIOR',
+    });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue({ id: 'in-linked', linkedDeviceId: 'dev-reg', rootBrokerId: 'broker1', status: 'LINKED' });
+    p.__tx.device.update.mockResolvedValue({
+      deviceKey: 'dev-reg',
+      registrationState: 'UNREGISTERED',
+      realUuid: null,
+      registeredAt: null,
+      registeredByUserId: null,
+      simulationDesired: true,
+    });
+    p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in-linked', status: 'NEW', linkedDeviceId: null });
+
+    const result = await makeCaller(p).incomingDevice.unbindNode({
+      orgId: ORG_ID,
+      siteGroupId: 'sg1',
+      deviceKey: 'dev-reg',
+    });
+
+    expect(result.released).toBe(true);
+    expect(result.incomingId).toBe('in-linked');
+    expect(result.device.registrationState).toBe('UNREGISTERED');
+    expect(result.device.realUuid).toBeNull();
+    expect(result.device.simulationDesired).toBe(true);
+
+    expect(p.$transaction).toHaveBeenCalledTimes(1);
+    expect(p.__tx.device.update).toHaveBeenCalledWith({
+      where: { deviceKey: 'dev-reg' },
+      data: {
+        realUuid: null,
+        registrationState: 'UNREGISTERED',
+        registeredAt: null,
+        registeredByUserId: null,
+        simulationDesired: true,
+      },
+    });
+    expect(p.__tx.incomingDevice.update).toHaveBeenCalledWith({
+      where: { id: 'in-linked' },
+      data: { status: 'NEW', linkedDeviceId: null },
+    });
+    expect(writeAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: 'device.unregister',
+      metadata: expect.objectContaining({ priorRealUuid: 'HW-PRIOR', deviceKey: 'dev-reg', releasedIncomingId: 'in-linked' }),
+    }));
+  });
+
+  it('unbindNode with no linked IncomingDevice still unregisters device and returns released:false', async () => {
+    vi.mocked(writeAudit).mockResolvedValue(undefined);
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev-reg',
+      registrationState: 'REGISTERED',
+      realUuid: 'HW-PRIOR',
+    });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue(null);
+    p.__tx.device.update.mockResolvedValue({
+      deviceKey: 'dev-reg',
+      registrationState: 'UNREGISTERED',
+      realUuid: null,
+      registeredAt: null,
+      registeredByUserId: null,
+      simulationDesired: true,
+    });
+
+    const result = await makeCaller(p).incomingDevice.unbindNode({
+      orgId: ORG_ID,
+      siteGroupId: 'sg1',
+      deviceKey: 'dev-reg',
+    });
+
+    expect(result.released).toBe(false);
+    expect(result.incomingId).toBeNull();
+    expect(result.device.registrationState).toBe('UNREGISTERED');
+    // No IncomingDevice update should occur
+    expect(p.__tx.incomingDevice.update).not.toHaveBeenCalled();
+    expect(writeAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: 'device.unregister',
+      metadata: expect.objectContaining({ releasedIncomingId: null }),
+    }));
+  });
+
+  it('unbindNode throws BAD_REQUEST for a non-REGISTERED device and writes no rows', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', registrationState: 'UNREGISTERED', realUuid: null });
+
+    await expect(
+      makeCaller(p).incomingDevice.unbindNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'REGISTERED 상태의 디바이스만 등록 해제할 수 있습니다' });
+
+    expect(p.$transaction).not.toHaveBeenCalled();
+    expect(p.__tx.device.update).not.toHaveBeenCalled();
+  });
+
+  it('unbindNode throws BAD_REQUEST for an ORPHANED device', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', registrationState: 'ORPHANED', realUuid: 'HW-1' });
+
+    await expect(
+      makeCaller(p).incomingDevice.unbindNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(p.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('unbindNode throws NOT_FOUND for an unknown deviceKey', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue(null);
+
+    await expect(
+      makeCaller(p).incomingDevice.unbindNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'no-such-key' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('unbindNode is allowed for any org member (MEMBER role)', async () => {
+    vi.mocked(writeAudit).mockResolvedValue(undefined);
+    const p = makePrisma('MEMBER');
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev-reg', registrationState: 'REGISTERED', realUuid: 'HW-1' });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue(null);
+    p.__tx.device.update.mockResolvedValue({ deviceKey: 'dev-reg', registrationState: 'UNREGISTERED', realUuid: null, registeredAt: null, registeredByUserId: null, simulationDesired: true });
+
+    await expect(
+      makeCaller(p).incomingDevice.unbindNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev-reg' }),
+    ).resolves.toEqual(expect.objectContaining({ released: false, incomingId: null }));
   });
 });
