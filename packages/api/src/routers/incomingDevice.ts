@@ -3,9 +3,10 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { descendantsOfPool } from '../lib/pool-descendants';
 import { listUnregisteredDevicesInPool } from '../lib/list-unregistered-devices-in-pool';
-import { ownerAdminProcedure, router } from '../trpc';
+import { ownerAdminProcedure, orgProcedure, router } from '../trpc';
+import { listUnclaimedBoards } from './admin';
 
-type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction'> & Pick<PrismaClient, 'broker'>;
+type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction' | 'broker' | 'controlaiInstance'>;
 
 async function assertSiteInPoolOrThrow(prisma: Pick<PrismaClient, 'broker'>, rootBrokerId: string, siteId: string) {
   const descendantBrokerIds = await descendantsOfPool(rootBrokerId, prisma);
@@ -77,6 +78,123 @@ export const incomingDeviceRouter = router({
     .query(async ({ ctx, input }) =>
       listUnregisteredDevicesInPool(input.rootBrokerId, { siteId: input.siteId, deviceTypeId: input.deviceTypeId }, ctx.prisma),
     ),
+
+  listClaimCandidates: orgProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string() }))
+    .query(async ({ ctx, input }) => {
+      // Resolve pool-root broker ids for this siteGroup
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      const brokerIds = brokers.map((b) => b.id);
+
+      // Org half: NEW IncomingDevice rows seen by this siteGroup's brokers
+      const orgRows = brokerIds.length > 0
+        ? await ctx.prisma.incomingDevice.findMany({
+            where: { rootBrokerId: { in: brokerIds }, status: 'NEW' },
+            orderBy: { lastSeenAt: 'desc' },
+          })
+        : [];
+
+      // Factory half: unclaimed boards from the daemon (already try/catch→[] inside)
+      const instance = await ctx.prisma.controlaiInstance.findFirst({
+        where: { orgId: input.orgId, legacy: false },
+        select: { baseURL: true, bearerTokenEnc: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const factoryRows = instance ? await listUnclaimedBoards(instance) : [];
+
+      // Build candidate map — prefer org-discovered on hwid collision
+      type ClaimCandidate = {
+        hwid: string;
+        source: 'org-discovered' | 'factory-unclaimed';
+        firmwareTypeCode: string | undefined;
+        lastSeenAt: Date | string | null;
+        lastTopic: string | undefined;
+        hasPayload: boolean;
+        /** Raw lastPayloadSnippet — present only for org-discovered candidates with a stored payload */
+        payload: unknown | null;
+      };
+
+      const candidates = new Map<string, ClaimCandidate>();
+
+      for (const row of orgRows) {
+        const snippet = row.lastPayloadSnippet as Record<string, unknown> | null;
+        candidates.set(row.hwid, {
+          hwid: row.hwid,
+          source: 'org-discovered',
+          firmwareTypeCode: typeof snippet?.type === 'string' ? snippet.type : undefined,
+          lastSeenAt: row.lastSeenAt,
+          lastTopic: row.lastTopic ?? undefined,
+          hasPayload: row.lastPayloadSnippet !== null,
+          payload: row.lastPayloadSnippet,
+        });
+      }
+
+      for (const row of factoryRows) {
+        if (!candidates.has(row.realUuid)) {
+          candidates.set(row.realUuid, {
+            hwid: row.realUuid,
+            source: 'factory-unclaimed',
+            firmwareTypeCode: undefined,
+            lastSeenAt: row.lastSeenAt,
+            lastTopic: undefined,
+            hasPayload: false,
+            payload: null,
+          });
+        }
+      }
+
+      return Array.from(candidates.values());
+    }),
+
+  bindCandidateToNode: orgProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string(), deviceKey: z.string(), hwid: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const device = await ctx.prisma.device.findUnique({ where: { deviceKey: input.deviceKey } });
+      if (!device) throw new TRPCError({ code: 'NOT_FOUND', message: 'Device not found' });
+
+      if (device.registrationState !== 'UNREGISTERED' || device.realUuid !== null) {
+        throw new TRPCError({ code: 'CONFLICT', message: '이미 등록된 디바이스에는 연결할 수 없습니다' });
+      }
+
+      // Resolve broker ids for org-scope validation and IncomingDevice lookup
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      const brokerIds = brokers.map((b) => b.id);
+
+      // Find the matching IncomingDevice within this siteGroup's pool
+      const incomingRows = brokerIds.length > 0
+        ? await ctx.prisma.incomingDevice.findMany({
+            where: { rootBrokerId: { in: brokerIds }, hwid: input.hwid },
+          })
+        : [];
+      const incoming = incomingRows[0] ?? null;
+
+      return ctx.prisma.$transaction(async (tx) => {
+        const updatedDevice = await tx.device.update({
+          where: { deviceKey: device.deviceKey },
+          data: {
+            realUuid: input.hwid,
+            registrationState: 'REGISTERED',
+            registeredAt: new Date(),
+            registeredByUserId: ctx.userId,
+          },
+        });
+
+        if (incoming) {
+          await tx.incomingDevice.update({
+            where: { id: incoming.id },
+            data: { status: 'LINKED', linkedDeviceId: updatedDevice.deviceKey },
+          });
+        }
+
+        return { device: updatedDevice };
+      });
+    }),
 
   link: ownerAdminProcedure
     .input(z.object({ orgId: z.string(), incomingId: z.string(), deviceId: z.string() }))
@@ -173,6 +291,40 @@ export const incomingDeviceRouter = router({
         },
       });
       return { deleted: result.count };
+    }),
+
+  resetOrphanedBinding: orgProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string(), deviceKey: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const device = await ctx.prisma.device.findUnique({ where: { deviceKey: input.deviceKey } });
+      if (!device) throw new TRPCError({ code: 'NOT_FOUND', message: 'Device not found' });
+
+      if (device.registrationState !== 'ORPHANED') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'ORPHANED 상태의 디바이스만 초기화할 수 있습니다' });
+      }
+
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      const brokerIds = brokers.map((b) => b.id);
+
+      const incoming = brokerIds.length > 0
+        ? await ctx.prisma.incomingDevice.findFirst({
+            where: { linkedDeviceId: input.deviceKey, rootBrokerId: { in: brokerIds } },
+          })
+        : null;
+
+      await ctx.prisma.$transaction(async (tx) => {
+        if (incoming) {
+          await tx.incomingDevice.update({
+            where: { id: incoming.id },
+            data: { status: 'NEW', linkedDeviceId: null },
+          });
+        }
+      });
+
+      return { released: incoming !== null, incomingId: incoming?.id ?? null };
     }),
 
   sweep: ownerAdminProcedure

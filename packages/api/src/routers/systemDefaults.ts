@@ -8,35 +8,12 @@ import { callDaemon } from '../lib/daemon-client';
 import { resolveBrokerChain } from '../lib/resolve-broker-chain';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 import { protectedProcedure, router } from '../trpc';
+import { fetchOrMintCa, setCachedCa } from '../lib/board-cert-cache';
+import { fetchDaemonSiteStatus } from '../lib/daemon-site-status';
 
 const ADMIN_ONLY_MESSAGE = '이 기능은 관리자 조직만 접근할 수 있습니다.';
 const ADMIN_DAEMON_NOT_CONFIGURED_MESSAGE =
   'Admin daemon not configured. Set DEFAULT_DAEMON_BASE_URL and DEFAULT_DAEMON_BEARER_TOKEN environment variables and restart the server.';
-
-// Daemon has no standalone CA endpoint — the `ca_pem` only ships inside cert-mint
-// responses. Cache per (tenantId, siteId) so we mint at most one throwaway cert
-// per process to populate it. Rotation also refreshes this cache.
-const caCache = new Map<string, string>();
-function caCacheKey(tenantId: string, siteId: string) { return `${tenantId}::${siteId}`; }
-
-async function fetchOrMintCa(instance: any, tenantId: string, siteId: string): Promise<string | null> {
-  const key = caCacheKey(tenantId, siteId);
-  const cached = caCache.get(key);
-  if (cached) return cached;
-  try {
-    const minted = await callDaemon<any>(instance, `/v1/tenants/${tenantId}/sites/${siteId}/pki/certs`, {
-      method: 'POST',
-      body: JSON.stringify({ gateway: 'admin-ca-probe' }),
-    });
-    if (typeof minted?.ca_pem === 'string' && minted.ca_pem.length > 0) {
-      caCache.set(key, minted.ca_pem);
-      return minted.ca_pem;
-    }
-  } catch (err) {
-    console.warn('[systemDefaults] CA probe mint failed', { tenantId, siteId, err: err instanceof Error ? err.message : String(err) });
-  }
-  return null;
-}
 
 async function loadBoardProvisioningTemplate(ctx: any, adminOrgId: string) {
   const root = await ctx.prisma.broker.findFirst({
@@ -60,7 +37,6 @@ async function loadBoardProvisioningTemplate(ctx: any, adminOrgId: string) {
   if (!caPem) {
     return { ready: false as const, reason: 'Daemon CA fetch failed (no /pki/ca endpoint and CA probe mint returned no ca_pem)' };
   }
-  const ca = { ca_pem: caPem };
 
   const certPem = decryptToken(root.mqttCert);
   const keyPem = decryptToken(root.mqttKey);
@@ -76,7 +52,7 @@ async function loadBoardProvisioningTemplate(ctx: any, adminOrgId: string) {
     ready: true as const,
     endpointURL: `mqtts://${root.tlsServername}:8883`,
     groupId: root.controlaiTenantId,
-    caPem: ca.ca_pem,
+    caPem,
     certPem,
     keyPem,
     fingerprint,
@@ -213,20 +189,39 @@ export const systemDefaultsRouter = router({
     const instance = await resolveInstanceForOrg(activeOrg.id, ctx.prisma);
     if (!instance) throw new TRPCError({ code: 'PRECONDITION_FAILED', message: ADMIN_DAEMON_NOT_CONFIGURED_MESSAGE });
 
-    const minted = await callDaemon<any>(instance, `/v1/tenants/${root.controlaiTenantId}/sites/${root.controlaiSiteId}/pki/certs`, {
-      method: 'POST',
-      body: JSON.stringify({ gateway: 'admin-board-default' }),
-    });
+    // Guard: refuse to mint (and thus bind) if the site is not active.
+    const rotateSiteStatus = await fetchDaemonSiteStatus(instance, root.controlaiTenantId, root.controlaiSiteId);
+    if (rotateSiteStatus !== 'active') {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message: `Cannot rotate cert — daemon site ${root.controlaiSiteId} is ${rotateSiteStatus} (expected active). Re-provision the site via Apply first.`,
+      });
+    }
+
+    const minted = await callDaemon<{ cert_pem?: string; key_pem?: string; ca_pem?: string }>(
+      instance,
+      `/v1/tenants/${root.controlaiTenantId}/sites/${root.controlaiSiteId}/pki/certs`,
+      { method: 'POST', body: JSON.stringify({ gateway: 'admin-board-default' }) },
+    );
     if (!minted?.cert_pem || !minted?.key_pem) {
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Daemon did not return cert_pem/key_pem' });
     }
-    if (typeof minted?.ca_pem === 'string' && minted.ca_pem.length > 0) {
-      caCache.set(caCacheKey(root.controlaiTenantId, root.controlaiSiteId), minted.ca_pem);
+    if (!minted?.ca_pem) {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Daemon did not return ca_pem — refusing to write partial identity (cert without CA)',
+      });
     }
 
+    // Persist cert + key + CA atomically so the broker-registry can validate TLS strictly.
+    setCachedCa(root.controlaiTenantId, root.controlaiSiteId, minted.ca_pem);
     await ctx.prisma.broker.update({
       where: { id: root.id },
-      data: { mqttCert: encryptToken(minted.cert_pem), mqttKey: encryptToken(minted.key_pem) },
+      data: {
+        mqttCert: encryptToken(minted.cert_pem),
+        mqttKey: encryptToken(minted.key_pem),
+        mqttCa: encryptToken(minted.ca_pem),
+      },
     });
     await ctx.prisma.auditLog.create({
       data: { orgId: activeOrg.id, userId: ctx.userId, action: 'admin.systemDefaults.rotateBoardCert' },

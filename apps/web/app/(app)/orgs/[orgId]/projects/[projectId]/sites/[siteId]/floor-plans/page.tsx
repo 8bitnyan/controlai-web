@@ -8,7 +8,9 @@ import { ReplaceFloorPlanImageButton } from '@/components/floor-plans/replace-fl
 import { FloorPlanUploader } from '@/components/floor-plans/floor-plan-uploader';
 import { FloorPlanGeoMap } from '@/components/floor-plans/floor-plan-geo-map';
 import { FloorPlanSidebar } from '@/components/floor-plans/floor-plan-sidebar';
+import { FloorPlanPlacementDialog } from '@/components/floor-plans/floor-plan-placement-dialog';
 import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
+import { SiteLocationDialog } from '@/components/sites/site-location-dialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -49,6 +51,8 @@ export default function FloorPlansPage({ params }: Props) {
       : null;
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [locationDialogOpen, setLocationDialogOpen] = useState(false);
+  const [placementOpen, setPlacementOpen] = useState(false);
   const [focusedFloorPlanId, setFocusedFloorPlanId] = useState<string | null>(null);
 
   function handleUploadSuccess() {
@@ -73,10 +77,16 @@ export default function FloorPlansPage({ params }: Props) {
                   Upload and manage floor plans for this site.
                 </p>
               </div>
-              <Button size="sm" onClick={() => setDialogOpen(true)}>
-                <PlusIcon className="h-4 w-4 mr-1.5" />
-                Add Floor Plan
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={() => setPlacementOpen(true)}>
+                  <MapIcon className="h-4 w-4 mr-1.5" />
+                  Place on Map
+                </Button>
+                <Button size="sm" onClick={() => setDialogOpen(true)}>
+                  <PlusIcon className="h-4 w-4 mr-1.5" />
+                  Add Floor Plan
+                </Button>
+              </div>
             </div>
 
             {/* Upload dialog — single instance, controlled */}
@@ -148,6 +158,7 @@ export default function FloorPlansPage({ params }: Props) {
             siteCoordinate={siteCoordinate}
             floorPlans={typedFloorPlans}
             focusedFloorPlanId={focusedFloorPlanId}
+            onSetSiteLocation={() => setLocationDialogOpen(true)}
           />
         </div>
 
@@ -159,8 +170,33 @@ export default function FloorPlansPage({ params }: Props) {
           floorPlans={typedFloorPlans}
           focusedFloorPlanId={focusedFloorPlanId}
           onFocus={setFocusedFloorPlanId}
+          onSetSiteLocation={() => setLocationDialogOpen(true)}
         />
       </div>
+
+      {/* Large placement dialog — opened from "Place on Map" button */}
+      <FloorPlanPlacementDialog
+        orgId={orgId}
+        siteId={siteId}
+        siteCoordinate={siteCoordinate}
+        floorPlans={typedFloorPlans}
+        open={placementOpen}
+        onOpenChange={setPlacementOpen}
+        onSetSiteLocation={() => setLocationDialogOpen(true)}
+      />
+
+      {/* Site-location dialog — opened from minimap or sidebar CTA */}
+      <SiteLocationDialog
+        orgId={orgId}
+        siteId={siteId}
+        initialLocation={{
+          latitude: currentSite?.latitude ?? null,
+          longitude: currentSite?.longitude ?? null,
+          address: (currentSite as any)?.address ?? null,
+        }}
+        open={locationDialogOpen}
+        onOpenChange={setLocationDialogOpen}
+      />
     </NaverMapsProvider>
   );
 }

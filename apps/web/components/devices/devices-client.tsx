@@ -2,13 +2,13 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { Construction } from 'lucide-react';
 import { getDeviceType, listDeviceTypes } from '@controlai-web/shared-types';
 import { trpc } from '@/lib/trpc/client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ConnectSerialDialog } from './connect-serial-dialog';
-import { LiveBrokerLog } from './live-broker-log';
 import { DeviceTree } from './device-tree';
 
 const REG_STATES = ['all', 'UNREGISTERED', 'REGISTERING', 'REGISTERED', 'ORPHANED'] as const;
@@ -34,9 +34,74 @@ function relativeTime(value: Date | string | null | undefined) {
 
 function RegistrationBadge({ state }: { state: RegistrationState }) {
   if (state === 'REGISTERED') return null;
-  if (state === 'UNREGISTERED') return <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground"><span className="h-1.5 w-1.5 rounded-full bg-gray-400 animate-pulse" />Unregistered</span>;
+  if (state === 'UNREGISTERED') return <span className="inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.12) 0, rgba(245,158,11,0.12) 4px, transparent 4px, transparent 8px)' }} title="This board is not registered yet"><Construction className="h-3 w-3" />Unregistered</span>;
   if (state === 'REGISTERING') return <span className="inline-flex items-center gap-1 text-[10px] text-amber-600">Registering…</span>;
   return <span className="inline-flex items-center gap-1 text-[10px] text-red-600"><span className="h-1.5 w-1.5 rounded-full bg-red-500" />Orphaned</span>;
+}
+
+type ClaimCandidate = {
+  hwid: string;
+  source: 'org-discovered' | 'factory-unclaimed';
+  firmwareTypeCode?: string;
+  lastSeenAt: Date | string | null;
+  hasPayload: boolean;
+};
+
+function ClaimCandidatesPanel({ orgId, siteGroupId }: { orgId: string; siteGroupId: string }) {
+  const candidatesQuery = trpc.incomingDevice.listClaimCandidates.useQuery({ orgId, siteGroupId });
+  const candidates = (candidatesQuery.data ?? []) as ClaimCandidate[];
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <h3 className="text-sm font-medium">등록 가능한 디바이스</h3>
+        <Badge variant="secondary">{candidates.length}</Badge>
+      </div>
+      {candidatesQuery.isLoading ? (
+        <p className="text-xs text-muted-foreground">불러오는 중…</p>
+      ) : candidates.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-2 rounded border border-dashed border-border bg-muted/30 px-4 py-6 text-center">
+          <p className="text-xs text-muted-foreground">등록 가능한 디바이스가 없습니다.</p>
+          <p className="text-[10px] text-muted-foreground/70">MQTT 브로커에 새 보드가 연결되면 여기에 표시됩니다.</p>
+        </div>
+      ) : (
+        <div className="rounded-lg border overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-muted/50">
+              <tr className="border-b">
+                <th className="px-3 py-2 text-left text-xs">HWID</th>
+                <th className="px-3 py-2 text-left text-xs">소스</th>
+                <th className="px-3 py-2 text-left text-xs">펌웨어</th>
+                <th className="px-3 py-2 text-left text-xs">마지막 신호</th>
+                <th className="px-3 py-2 text-right text-xs">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {candidates.map((c) => (
+                <tr key={c.hwid} className="border-b last:border-b-0">
+                  <td className="px-3 py-2 font-mono text-xs">{c.hwid.slice(0, 16)}…</td>
+                  <td className="px-3 py-2">
+                    <Badge variant={c.source === 'org-discovered' ? 'default' : 'secondary'} className="text-[10px]">
+                      {c.source === 'org-discovered' ? '발견됨' : '미등록 공장'}
+                    </Badge>
+                  </td>
+                  <td className="px-3 py-2 font-mono text-xs">{c.firmwareTypeCode ?? '—'}</td>
+                  <td className="px-3 py-2 text-xs text-muted-foreground">{relativeTime(c.lastSeenAt)}</td>
+                  <td className="px-3 py-2 text-right">
+                    {c.source === 'org-discovered' ? (
+                      <span className="text-xs text-muted-foreground">캔버스에서 노드 선택 후 연결하세요</span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">USB 재프로비저닝 필요</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function DevicesClient({ orgId, projectId, siteGroupId }: { orgId: string; projectId: string; siteGroupId: string }) {
@@ -137,8 +202,8 @@ export function DevicesClient({ orgId, projectId, siteGroupId }: { orgId: string
           </table>
         </div>
       )}
+      <ClaimCandidatesPanel orgId={orgId} siteGroupId={siteGroupId} />
       <DeviceTree orgId={orgId} siteGroupId={siteGroupId} />
-      <LiveBrokerLog orgId={orgId} siteGroupId={siteGroupId} />
     </div>
     {serialGatewayId ? <ConnectSerialDialog open={!!serialGatewayId} onOpenChange={(o) => { if (!o) setSerialGatewayId(null); }} orgId={orgId} gatewayId={serialGatewayId} isSimulator={gatewayList.data?.find((g) => g.id === serialGatewayId)?.kind === 'simulator'} /> : null}
     </>

@@ -11,7 +11,7 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 
 // ─── trpc mock ────────────────────────────────────────────────────────────────
 
@@ -69,6 +69,30 @@ vi.mock('@/components/maps/naver-map', () => ({
         />
       ))}
     </div>
+  ),
+}));
+
+// ─── UI component mocks ───────────────────────────────────────────────────────
+
+vi.mock('@/components/ui/button', () => ({
+  Button: ({
+    children,
+    onClick,
+    disabled,
+    size,
+    variant,
+    ...rest
+  }: {
+    children: React.ReactNode;
+    onClick?: () => void;
+    disabled?: boolean;
+    size?: string;
+    variant?: string;
+    [key: string]: unknown;
+  }) => (
+    <button onClick={onClick} disabled={disabled}>
+      {children}
+    </button>
   ),
 }));
 
@@ -234,5 +258,41 @@ describe('FloorPlanGeoMap', () => {
 
     expect(screen.getByTestId('naver-map')).toBeInTheDocument();
     expect(screen.queryAllByTestId(/^marker-/)).toHaveLength(0);
+  });
+
+  it('shows "Set site location" button when siteCoordinate is null and onSetSiteLocation provided', () => {
+    const onSetSiteLocation = vi.fn();
+    render(
+      <FloorPlanGeoMap
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={null}
+        floorPlans={[unplacedFp]}
+        focusedFloorPlanId={null}
+        onSetSiteLocation={onSetSiteLocation}
+      />,
+    );
+
+    // Hint text still present
+    expect(screen.getByText(/Set the site location first/i)).toBeInTheDocument();
+    // Button is rendered and clickable
+    const btn = screen.getByRole('button', { name: /Set site location/i });
+    expect(btn).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(onSetSiteLocation).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show "Set site location" button when onSetSiteLocation is not provided', () => {
+    render(
+      <FloorPlanGeoMap
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={null}
+        floorPlans={[unplacedFp]}
+        focusedFloorPlanId={null}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /Set site location/i })).not.toBeInTheDocument();
   });
 });

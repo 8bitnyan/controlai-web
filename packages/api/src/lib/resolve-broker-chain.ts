@@ -14,6 +14,7 @@ type BrokerChainRow = {
   controlaiSiteId: string | null;
   mqttCert: string | null;
   mqttKey: string | null;
+  mqttCa: string | null;
   tlsServername: string | null;
   isDefault: boolean;
   isSystemRoot: boolean;
@@ -38,6 +39,7 @@ export async function resolveBrokerChain(brokerId: string, prisma: PrismaClient)
         b."controlaiSiteId",
         b."mqttCert",
         b."mqttKey",
+        b."mqttCa",
         b."tlsServername",
         b."isDefault",
         b."isSystemRoot",
@@ -65,6 +67,7 @@ export async function resolveBrokerChain(brokerId: string, prisma: PrismaClient)
         parent."controlaiSiteId",
         parent."mqttCert",
         parent."mqttKey",
+        parent."mqttCa",
         parent."tlsServername",
         parent."isDefault",
         parent."isSystemRoot",
@@ -91,6 +94,7 @@ export async function resolveBrokerChain(brokerId: string, prisma: PrismaClient)
       (row) =>
         row.mqttCert !== null &&
         row.mqttKey !== null &&
+        row.mqttCa !== null &&
         row.tlsServername !== null &&
         row.controlaiTenantId !== null &&
         row.controlaiSiteId !== null,
@@ -111,6 +115,7 @@ export async function resolveBrokerChain(brokerId: string, prisma: PrismaClient)
     endpoint,
     mqttCert: identitySource?.mqttCert ?? null,
     mqttKey: identitySource?.mqttKey ?? null,
+    mqttCa: identitySource?.mqttCa ?? null,
     controlaiTenantId: identitySource?.controlaiTenantId ?? null,
     controlaiSiteId: identitySource?.controlaiSiteId ?? null,
     tlsServername: identitySource?.tlsServername ?? null,

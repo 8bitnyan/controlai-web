@@ -2,12 +2,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from '../../root';
 import { BrokerKind, IngestDirection, RetentionPeriod, ThroughputTier } from '@controlai-web/shared-types';
 
-vi.mock('../../lib/daemon-client', () => ({ callDaemon: vi.fn() }));
+// Use importActual so DaemonError stays as the real class (required by
+// fetchDaemonSiteStatus which is called inside rotateBoardCert).
+vi.mock('../../lib/daemon-client', async () => {
+  const actual = await vi.importActual<typeof import('../../lib/daemon-client')>('../../lib/daemon-client');
+  return { ...actual, callDaemon: vi.fn() };
+});
 vi.mock('../../lib/crypto', () => ({ encryptToken: vi.fn((v: string) => `enc:${v}`), decryptToken: vi.fn((v: string) => `dec:${v}`) }));
 vi.mock('../../lib/resolve-instance-for-org', () => ({ resolveInstanceForOrg: vi.fn() }));
 
 import { callDaemon } from '../../lib/daemon-client';
 import { resolveInstanceForOrg } from '../../lib/resolve-instance-for-org';
+
+/** Sites array representing an active daemon site for tenant-1/site-1. */
+const ACTIVE_SITES_RESPONSE = [{ id: 'site-1', status: 'active' }];
 
 function makeCaller(prisma: any) {
   const now = new Date();
@@ -157,10 +165,15 @@ describe('systemDefaults router', () => {
     expect((out as any).fingerprint).toHaveLength(8);
   });
 
-  it('rotateBoardCert updates broker and writes audit log', async () => {
+  it('rotateBoardCert writes cert + key + CA atomically and audits', async () => {
+    // Reset the queue so any unconsumed mocks from prior tests don't interfere.
+    vi.mocked(callDaemon).mockReset();
+    // Call order: 1) fetchDaemonSiteStatus, 2) mint, 3) fetchOrMintCa (safety,
+    // may be skipped if board-cert-cache is warm from setCachedCa).
     vi.mocked(callDaemon)
-      .mockResolvedValueOnce({ cert_pem: 'new-cert', key_pem: 'new-key' } as any)
-      .mockResolvedValueOnce({ ca_pem: 'new-ca' } as any);
+      .mockResolvedValueOnce(ACTIVE_SITES_RESPONSE as never)
+      .mockResolvedValueOnce({ cert_pem: 'new-cert', key_pem: 'new-key', ca_pem: 'new-ca' } as never)
+      .mockResolvedValueOnce({ ca_pem: 'new-ca' } as never); // safety for cold cache
     const prisma = {
       organization: { findFirst: vi.fn().mockResolvedValue({ id: 'o1', isSystemAdmin: true }) },
       broker: {
@@ -176,8 +189,66 @@ describe('systemDefaults router', () => {
     };
     const caller = makeCaller(prisma);
     const out = await caller.systemDefaults.rotateBoardCert();
-    expect(prisma.broker.update).toHaveBeenCalled();
-    expect(prisma.auditLog.create).toHaveBeenCalledWith({ data: { orgId: 'o1', userId: 'u1', action: 'admin.systemDefaults.rotateBoardCert' } });
+
+    // Broker must be updated atomically with cert + key + CA in one call.
+    expect(prisma.broker.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          mqttCert: 'enc:new-cert',
+          mqttKey: 'enc:new-key',
+          mqttCa: 'enc:new-ca',
+        }),
+      }),
+    );
+    expect(prisma.auditLog.create).toHaveBeenCalledWith({
+      data: { orgId: 'o1', userId: 'u1', action: 'admin.systemDefaults.rotateBoardCert' },
+    });
     expect(out).toMatchObject({ ready: true, endpointURL: 'mqtts://srv.example:8883' });
+  });
+
+  it('rotateBoardCert throws PRECONDITION_FAILED when daemon site is orphaned and does not write to broker', async () => {
+    vi.mocked(callDaemon).mockReset();
+    // fetchDaemonSiteStatus returns orphaned — mint should never be called.
+    vi.mocked(callDaemon).mockResolvedValueOnce([{ id: 'site-1', status: 'orphaned' }] as never);
+    const brokerUpdate = vi.fn();
+    const prisma = {
+      organization: { findFirst: vi.fn().mockResolvedValue({ id: 'o1', isSystemAdmin: true }) },
+      broker: {
+        findFirst: vi.fn().mockResolvedValueOnce({ id: 'root1', controlaiTenantId: 'tenant-1', controlaiSiteId: 'site-1' }),
+        update: brokerUpdate,
+      },
+    };
+    const caller = makeCaller(prisma);
+
+    await expect(caller.systemDefaults.rotateBoardCert()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
+    // The mint callDaemon must NOT have been called (only 1 call: site status).
+    expect(vi.mocked(callDaemon)).toHaveBeenCalledTimes(1);
+    // Broker must not be written.
+    expect(brokerUpdate).not.toHaveBeenCalled();
+  });
+
+  it('rotateBoardCert throws INTERNAL_SERVER_ERROR when mint omits ca_pem and does not write partial identity', async () => {
+    vi.mocked(callDaemon).mockReset();
+    vi.mocked(callDaemon)
+      .mockResolvedValueOnce(ACTIVE_SITES_RESPONSE as never) // fetchDaemonSiteStatus
+      .mockResolvedValueOnce({ cert_pem: 'cert', key_pem: 'key' } as never); // mint — no ca_pem
+    const brokerUpdate = vi.fn();
+    const prisma = {
+      organization: { findFirst: vi.fn().mockResolvedValue({ id: 'o1', isSystemAdmin: true }) },
+      broker: {
+        findFirst: vi.fn().mockResolvedValueOnce({ id: 'root1', controlaiTenantId: 'tenant-1', controlaiSiteId: 'site-1' }),
+        update: brokerUpdate,
+      },
+    };
+    const caller = makeCaller(prisma);
+
+    await expect(caller.systemDefaults.rotateBoardCert()).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: expect.stringContaining('ca_pem'),
+    });
+    // broker.update must NOT have been called — no partial identity written.
+    expect(brokerUpdate).not.toHaveBeenCalled();
   });
 });

@@ -27,6 +27,16 @@ exports[`daejak manifests > registers 'daejak-main-v1' 1`] = `
       "portType": "rs485-bus",
       "provides": [],
     },
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "mqtt-out",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [
+        "mqtt-stream",
+      ],
+    },
   ],
   "registrationHints": {
     "expectedChildTypeIds": [],
@@ -59,6 +69,7 @@ exports[`daejak manifests > registers 'daejak-vm' 1`] = `
   "displayName": "DAEJAK VM",
   "firmwareTypeIds": [
     "DAEJAK_VM",
+    "MODULES_VM",
   ],
   "id": "daejak-vm",
   "manufacturer": "DAEJAK",

@@ -1,11 +1,12 @@
 'use client';
 
 import { useMemo, useState, useRef, useEffect } from 'react';
-import { ChevronRight, ChevronDown, Radio, RadioTower, CircleDot, CircleOff, FileJson, RefreshCw, Trash2 } from 'lucide-react';
+import { ChevronRight, ChevronDown, Radio, RadioTower, CircleDot, CircleOff, Activity, RefreshCw, Trash2 } from 'lucide-react';
 import { trpc } from '@/lib/trpc/client';
 import { isBrokerMessage, useSiteInbound } from '@/hooks/use-site-inbound';
 import { getDeviceType, listDeviceTypes } from '@controlai-web/shared-types';
 import { cn } from '@/lib/utils';
+import { DeviceSignalDialog } from './device-signal-dialog';
 
 
 /**
@@ -18,7 +19,7 @@ import { cn } from '@/lib/utils';
  * registered in the manifest registry renders correctly without per-type code.
  */
 
-interface DeviceRow {
+export interface DeviceRow {
   deviceKey: string;
   canvasNodeId: string;
   deviceTypeId: string;
@@ -51,7 +52,7 @@ interface DeviceRow {
  *   • 12-byte numeric arrays (DAEJAK hwid buffers) → uppercase hex
  * BigInt is stringified instead of throwing.
  */
-function prettifyJson(value: unknown): string {
+export function prettifyJson(value: unknown): string {
   return JSON.stringify(
     value,
     (_k, v) => {
@@ -88,14 +89,14 @@ function lookupDeviceTypeByFirmwareCode(code: string | null | undefined) {
   return matches[0] ?? null;
 }
 
-interface LiveReading {
+export interface LiveReading {
   value: number;
   ts: number;
   source: 'sim' | 'board';
   clientId: string;
 }
 
-function formatRel(ts: number | null): string {
+export function formatRel(ts: number | null): string {
   if (!ts) return '—';
   const diff = Math.floor((Date.now() - ts) / 1000);
   if (diff < 2) return 'now';
@@ -112,8 +113,6 @@ function TreeNode({
   liveBySensorId,
   expanded,
   onToggle,
-  payloadOpen,
-  onPayloadToggle,
   realOnly,
 }: {
   device: DeviceRow;
@@ -122,8 +121,6 @@ function TreeNode({
   liveBySensorId: Map<string, LiveReading>;
   expanded: Set<string>;
   onToggle: (key: string) => void;
-  payloadOpen: Set<string>;
-  onPayloadToggle: (key: string) => void;
   realOnly: boolean;
 }) {
   const manifest = getDeviceType(device.deviceTypeId);
@@ -133,6 +130,8 @@ function TreeNode({
     : kids;
   const isOpen = expanded.has(device.deviceKey);
   const hasKids = visibleKids.length > 0;
+
+  const [signalOpen, setSignalOpen] = useState(false);
 
   // Live reading: match by canvasNodeId, realUuid, OR realUuid:<channel>.
   // The DAEJAK firmware emits D-channel readings as `<hwid>:<channel>` per
@@ -156,10 +155,6 @@ function TreeNode({
 
   const isReal = device.registrationState === 'REGISTERED' && !!device.realUuid;
   const isGateway = manifest?.category === 'gateway';
-  const isDiscovered = device.deviceKey.startsWith('discovered:');
-  const hasPayload =
-    isDiscovered && device.lastPayloadSnippet !== undefined && device.lastPayloadSnippet !== null;
-  const isPayloadOpen = payloadOpen.has(device.deviceKey);
 
   return (
     <>
@@ -264,25 +259,16 @@ function TreeNode({
           {reading ? formatRel(reading.ts) : '—'}
         </span>
 
-        {/* Payload viewer toggle — separate from hierarchy chevron. Only
-            rendered for discovered:* rows that have a captured snippet. */}
-        {hasPayload ? (
-          <button
-            type="button"
-            onClick={() => onPayloadToggle(device.deviceKey)}
-            className={cn(
-              'flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground',
-              isPayloadOpen && 'bg-muted text-foreground',
-            )}
-            aria-label={isPayloadOpen ? '페이로드 숨기기' : '페이로드 보기'}
-            aria-pressed={isPayloadOpen}
-            title={isPayloadOpen ? '페이로드 숨기기' : '디코딩된 페이로드 보기'}
-          >
-            <FileJson className="h-3.5 w-3.5" />
-          </button>
-        ) : (
-          <span className="h-6 w-6" aria-hidden />
-        )}
+        {/* Signal detail popup trigger */}
+        <button
+          type="button"
+          onClick={() => setSignalOpen(true)}
+          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          aria-label="신호 상세 보기"
+          title="신호 상세 보기"
+        >
+          <Activity className="h-3.5 w-3.5" />
+        </button>
       </div>
 
       {/* Children — controlled solely by hierarchy chevron */}
@@ -296,30 +282,18 @@ function TreeNode({
               liveBySensorId={liveBySensorId}
               expanded={expanded}
               onToggle={onToggle}
-              payloadOpen={payloadOpen}
-              onPayloadToggle={onPayloadToggle}
               realOnly={realOnly}
             />
           ))
         : null}
 
-      {/* Payload sub-row — controlled solely by FileJson icon */}
-      {isPayloadOpen && hasPayload ? (
-        <div
-          className="border-b bg-muted/20 py-2 pr-3"
-          style={{ paddingLeft: `${(depth + 1) * 16 + 8}px` }}
-        >
-          {device.lastTopic ? (
-            <div className="mb-1 text-[10px] text-muted-foreground/70">
-              <span className="text-muted-foreground">topic </span>
-              <span className="break-all font-mono">{device.lastTopic}</span>
-            </div>
-          ) : null}
-          <pre className="max-h-72 overflow-auto whitespace-pre rounded border bg-background p-2 font-mono text-[10px] leading-snug">
-            {prettifyJson(device.lastPayloadSnippet)}
-          </pre>
-        </div>
-      ) : null}
+      <DeviceSignalDialog
+        open={signalOpen}
+        onOpenChange={setSignalOpen}
+        device={device}
+        childRows={childrenByParent.get(device.deviceKey) ?? []}
+        liveBySensorId={liveBySensorId}
+      />
     </>
   );
 }
@@ -353,17 +327,6 @@ export function DeviceTree({ orgId, siteGroupId }: { orgId: string; siteGroupId:
 
   const [realOnly, setRealOnly] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  // Payload viewer state is intentionally separate from `expanded` so the
-  // hierarchy chevron and the FileJson icon don't fight over the same
-  // boolean (issue: clicking either used to toggle both).
-  const [payloadOpen, setPayloadOpen] = useState<Set<string>>(new Set());
-  const togglePayload = (key: string) =>
-    setPayloadOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
   const [, forceTick] = useState(0);
   // NOTE: `siteGroupId` here is the URL `[siteId]` segment, i.e. the Prisma
   // `Site` row id (DB table `SiteGroup`). IncomingDevice.rootBrokerId, on the
@@ -387,7 +350,9 @@ export function DeviceTree({ orgId, siteGroupId }: { orgId: string; siteGroupId:
     enabled: true,
     onMessage: (msg) => {
       if (!isBrokerMessage(msg)) return;
-      const payload = msg.payload as {
+      // The SSE wire event is a FLAT SiteGroupInboundEvent — readings, ts,
+      // source, and clientId live at the top level (no nested .payload).
+      const payload = msg as unknown as {
         ts: number;
         source: 'sim' | 'board';
         clientId: string;
@@ -641,8 +606,6 @@ export function DeviceTree({ orgId, siteGroupId }: { orgId: string; siteGroupId:
               liveBySensorId={liveRef.current}
               expanded={expanded}
               onToggle={toggle}
-              payloadOpen={payloadOpen}
-              onPayloadToggle={togglePayload}
               realOnly={realOnly}
             />
           ))

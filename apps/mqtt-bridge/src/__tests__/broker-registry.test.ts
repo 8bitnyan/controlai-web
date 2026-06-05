@@ -34,12 +34,14 @@ describe('broker-registry', () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     await clearBrokerCache();
-    decryptTokenMock.mockReturnValue('token');
+    // Identity impl: decryptToken returns the stored value unchanged so PEM
+    // assertions equal the mqttCert/mqttKey/mqttCa strings set on the mock.
+    decryptTokenMock.mockImplementation((v: string) => v);
     getPoolIdMock.mockImplementation(async (brokerId: string) => `pool-${brokerId}`);
     findUniqueMock.mockResolvedValue({
       site: { project: { instance: { baseURL: 'https://daemon.example', bearerTokenEnc: 'enc' } } },
     });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ca_pem: 'CA' }) }));
+    // No fetch stub: broker-registry no longer calls GET /pki/ca.
   });
 
   it('leaf broker returns MQTT URL + cert from root chain resolution', async () => {
@@ -48,6 +50,7 @@ describe('broker-registry', () => {
       controlaiTenantId: 'tenant-root',
       mqttCert: 'root-cert',
       mqttKey: 'root-key',
+      mqttCa: 'ca-root',
       tlsServername: 'root-sni',
     });
 
@@ -60,7 +63,7 @@ describe('broker-registry', () => {
       servername: 'root-sni',
       clientCert: 'root-cert',
       clientKey: 'root-key',
-      caCert: 'CA',
+      caCert: 'ca-root',
     });
   });
 
@@ -70,6 +73,7 @@ describe('broker-registry', () => {
       controlaiTenantId: 'tenant-self',
       mqttCert: 'self-cert',
       mqttKey: 'self-key',
+      mqttCa: 'ca-self',
       tlsServername: 'self-sni',
     });
 
@@ -84,7 +88,7 @@ describe('broker-registry', () => {
       return `pool-${brokerId}`;
     });
     resolveBrokerChainMock.mockResolvedValue({
-      endpoint: 'mqtts://shared.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', tlsServername: 's1',
+      endpoint: 'mqtts://shared.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', mqttCa: 'ca1', tlsServername: 's1',
     });
 
     await getBrokerConfig('leaf-a');
@@ -96,7 +100,7 @@ describe('broker-registry', () => {
 
   it('getBrokerConfig(leafSiteId) resolves broker chain once on repeat cache hit', async () => {
     resolveBrokerChainMock.mockResolvedValue({
-      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', tlsServername: 's1',
+      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', mqttCa: 'ca-x', tlsServername: 's1',
     });
     await getBrokerConfig('a');
     await getBrokerConfig('a');
@@ -109,7 +113,7 @@ describe('broker-registry', () => {
       return `pool-${brokerId}`;
     });
     resolveBrokerChainMock.mockResolvedValue({
-      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', tlsServername: 's1',
+      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', mqttCa: 'ca-shared', tlsServername: 's1',
     });
 
     await getBrokerConfig('leaf-a');
@@ -123,7 +127,7 @@ describe('broker-registry', () => {
 
   it('clearBrokerCache() invalidates all entries', async () => {
     resolveBrokerChainMock.mockResolvedValue({
-      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', tlsServername: 's1',
+      endpoint: 'mqtts://x.example:8883', controlaiTenantId: 't1', mqttCert: 'c1', mqttKey: 'k1', mqttCa: 'ca-all', tlsServername: 's1',
     });
     await getBrokerConfig('a');
     await getBrokerConfig('b');

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { assertKnownDeviceType } from '@controlai-web/shared-types';
+import { assertKnownDeviceType, registerDeviceType, __resetRegistryForTests } from '@controlai-web/shared-types';
+import { resolveRs485Owner } from '../lib/rs485-ownership';
+import type { OwnerResolvable, OwnerResolvableEdge } from '../lib/rs485-ownership';
 
 const legacyNodeTypeToDeviceTypeId = {
   sensor: 'core-generic-sensor',
@@ -33,6 +35,7 @@ function makeNodeConfigPrisma(overrides: {
   nodeConfigUpdate?: unknown;
   nodeConfigUpdateMany?: unknown;
   deviceFindUnique?: unknown;
+  deviceFindMany?: unknown;
   deviceCreate?: unknown;
   deviceDelete?: unknown;
   deviceUpdate?: unknown;
@@ -54,6 +57,7 @@ function makeNodeConfigPrisma(overrides: {
     },
     device: {
       findUnique: vi.fn().mockResolvedValue(overrides.deviceFindUnique ?? null),
+      findMany: vi.fn().mockResolvedValue(overrides.deviceFindMany ?? []),
       create: vi.fn().mockResolvedValue(overrides.deviceCreate ?? { deviceKey: 'dev-1' }),
       delete: vi.fn().mockResolvedValue(overrides.deviceDelete ?? { deviceKey: 'dev-1' }),
       update: vi.fn().mockResolvedValue(overrides.deviceUpdate ?? { deviceKey: 'dev-1' }),
@@ -496,5 +500,156 @@ describe('nodeConfig router', () => {
         simulateSetActive(prisma, { nodeConfigId: 'nc-2', orgId: 'org-1' }, nc),
       ).rejects.toThrow(TRPCError);
     });
+  });
+});
+
+// ─── RS-485 ownership resolution in nodeConfig save ───────────────────────────
+//
+// These tests verify the hybrid ownership resolver integrates correctly with the
+// nodeConfig.save path: resolveRs485Owner is used for all nodes (not just added)
+// and reconciles Device.parentDeviceKey without conflating edge direction with
+// ownership.
+
+const SENSOR_DT = {
+  id: 'test-sensor',
+  displayName: 'Test Sensor',
+  manufacturer: 'Test',
+  model: 'SEN-1',
+  category: 'sensor',
+  visual: { iconRef: 'thermometer', accentColor: '#10b981' },
+  ports: [],
+  defaultSignal: { rateMs: 1000, format: 'json', units: 'value', range: { min: 0, max: 100 } },
+  constraints: { minIntervalMs: 100 },
+};
+
+const GATEWAY_DT = {
+  id: 'test-gateway',
+  displayName: 'Test Gateway',
+  manufacturer: 'Test',
+  model: 'GW-1',
+  category: 'gateway',
+  visual: { iconRef: 'router', accentColor: '#3b82f6' },
+  ports: [{ id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] }],
+  constraints: { minIntervalMs: 100 },
+};
+
+const BROKER_DT = {
+  id: 'test-broker',
+  displayName: 'Test Broker',
+  manufacturer: 'Test',
+  model: 'BRK-1',
+  category: 'broker',
+  visual: { iconRef: 'radio-tower', accentColor: '#f59e0b' },
+  ports: [{ id: 'mqtt-1', direction: 'bidir', portType: 'mqtt-topic', maxCount: 1000, provides: ['mqtt-stream'], accepts: ['mqtt-stream'] }],
+  constraints: { minIntervalMs: 100 },
+};
+
+const INGEST_DT = {
+  id: 'test-ingest',
+  displayName: 'Test Ingest',
+  manufacturer: 'Test',
+  model: 'ING-1',
+  category: 'ingest',
+  visual: { iconRef: 'database', accentColor: '#8b5cf6' },
+  ports: [],
+  constraints: { minIntervalMs: 100 },
+};
+
+/**
+ * Compute a map of canvasNodeId → desired parentDeviceKey (or null) using the
+ * resolver. This mirrors what nodeConfig.save does after fetching currentDevices.
+ *
+ * deviceKeyByCanvasNodeId simulates the DB lookup of existing Device rows.
+ */
+function computeOwnership(
+  nodes: OwnerResolvable[],
+  edges: OwnerResolvableEdge[],
+  deviceKeyByCanvasNodeId: Record<string, string>,
+): Record<string, string | null> {
+  const result: Record<string, string | null> = {};
+  for (const node of nodes) {
+    const ownerCanvasNodeId = resolveRs485Owner(node, nodes, edges);
+    result[node.id] = ownerCanvasNodeId ? (deviceKeyByCanvasNodeId[ownerCanvasNodeId] ?? null) : null;
+  }
+  return result;
+}
+
+describe('nodeConfig ownership reconciliation via resolveRs485Owner', () => {
+  beforeEach(() => {
+    __resetRegistryForTests();
+    registerDeviceType(SENSOR_DT);
+    registerDeviceType(GATEWAY_DT);
+    registerDeviceType(BROKER_DT);
+    registerDeviceType(INGEST_DT);
+  });
+
+  it('sensor→gateway edge: sensor.parent = gateway.deviceKey, gateway.parent = null', () => {
+    const nodes: OwnerResolvable[] = [
+      { id: 's1', data: { deviceTypeId: 'test-sensor' } },
+      { id: 'gw1', data: { deviceTypeId: 'test-gateway' } },
+    ];
+    const edges: OwnerResolvableEdge[] = [{ source: 's1', target: 'gw1' }];
+    const keys = { gw1: 'dk-gw1' };
+
+    const result = computeOwnership(nodes, edges, keys);
+    expect(result['s1']).toBe('dk-gw1');
+    expect(result['gw1']).toBeNull();
+  });
+
+  it('legacy backward gateway→sensor edge: heals to sensor.parent = gateway.deviceKey', () => {
+    const nodes: OwnerResolvable[] = [
+      { id: 's1', data: { deviceTypeId: 'test-sensor' } },
+      { id: 'gw1', data: { deviceTypeId: 'test-gateway' } },
+    ];
+    // Wrong historical direction (gateway as source): resolver ignores direction
+    const edges: OwnerResolvableEdge[] = [{ source: 'gw1', target: 's1' }];
+    const keys = { gw1: 'dk-gw1' };
+
+    const result = computeOwnership(nodes, edges, keys);
+    expect(result['s1']).toBe('dk-gw1');
+    expect(result['gw1']).toBeNull();
+  });
+
+  it('broker and ingest nodes always get null parent regardless of edges', () => {
+    const nodes: OwnerResolvable[] = [
+      { id: 'b1', data: { deviceTypeId: 'test-broker' } },
+      { id: 'i1', data: { deviceTypeId: 'test-ingest' } },
+    ];
+    const edges: OwnerResolvableEdge[] = [{ source: 'b1', target: 'i1' }];
+    const keys = { b1: 'dk-b1', i1: 'dk-i1' };
+
+    const result = computeOwnership(nodes, edges, keys);
+    expect(result['b1']).toBeNull();
+    expect(result['i1']).toBeNull();
+  });
+
+  it('re-save after sensor disconnected from gateway: sensor parent cleared to null', () => {
+    const nodes: OwnerResolvable[] = [
+      { id: 's1', data: { deviceTypeId: 'test-sensor' } },
+      { id: 'gw1', data: { deviceTypeId: 'test-gateway' } },
+    ];
+    // No edge connecting sensor to gateway anymore
+    const edges: OwnerResolvableEdge[] = [];
+    const keys = { gw1: 'dk-gw1' };
+
+    const result = computeOwnership(nodes, edges, keys);
+    expect(result['s1']).toBeNull();
+  });
+
+  it('corrupted gateway (wrongly parented under sensor) is healed to null on save', () => {
+    // Gateway was previously given a wrong parentDeviceKey pointing to a sensor.
+    // After save, resolveRs485Owner(gateway, ...) returns null because gateway is not sensor-like.
+    const nodes: OwnerResolvable[] = [
+      { id: 's1', data: { deviceTypeId: 'test-sensor' } },
+      { id: 'gw1', data: { deviceTypeId: 'test-gateway' } },
+    ];
+    const edges: OwnerResolvableEdge[] = [{ source: 's1', target: 'gw1' }];
+    const keys = { s1: 'dk-s1', gw1: 'dk-gw1' };
+
+    const result = computeOwnership(nodes, edges, keys);
+    // Gateway always resolves to null — not parented under sensor
+    expect(result['gw1']).toBeNull();
+    // Sensor correctly parented under gateway
+    expect(result['s1']).toBe('dk-gw1');
   });
 });

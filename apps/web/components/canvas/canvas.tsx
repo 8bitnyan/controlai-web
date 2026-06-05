@@ -20,15 +20,13 @@ import { validateConnection } from '@controlai-web/shared-types';
 import DeviceNode from './nodes/device-node';
 import OrphanNode from './nodes/orphan-node';
 import { NodePalette } from './node-palette';
-import { SimulationToggle } from '@/components/canvas/simulation-toggle';
 import { TopicSchemaPill } from '@/components/canvas/topic-schema-pill';
 import { ApplyModal } from './apply-modal';
 import { CanvasContextProvider } from './canvas-context';
 import { trpc } from '@/lib/trpc/client';
-import { RotateCcw, RotateCw, Trash2, Maximize2, Wifi, WifiOff, Loader2, Save } from 'lucide-react';
+import { RotateCcw, RotateCw, Trash2, Maximize2, Loader2, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { useSiteInbound, isBrokerMessage } from '@/hooks/use-site-inbound';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const NODE_TYPES: NodeTypes = { sensor: DeviceNode as any, gateway: DeviceNode as any, broker: DeviceNode as any, ingest: DeviceNode as any, tsdb: DeviceNode as any, timescaledb: DeviceNode as any, monitoring: DeviceNode as any, orphan: OrphanNode as any };
@@ -38,7 +36,7 @@ interface CanvasProps {
   orgId: string;
   projectId: string;
   siteGroupId: string;
-  siteId?: string; // for SSE telemetry
+  siteId?: string;
 }
 
 export function validateCanvasConnection(params: {
@@ -88,10 +86,6 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     lastSaved,
     markSaved,
     loadConfig,
-    sseStatus,
-    setSseStatus,
-    updateNodeTelemetry,
-    updateNodeLastMessage,
     getDeviceByCanvasNodeId,
   } = useCanvasStore();
   const trpcUtils = trpc.useUtils();
@@ -123,6 +117,9 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
   // isDirty.
   useEffect(() => {
     loadConfig([], []);
+    // Clear previous site's device map here (site change) rather than inside
+    // loadConfig, so same-site refetches after save don't wipe live telemetry state.
+    useCanvasStore.getState().bulkSetNodeDevices([]);
     // loadConfig is stable from Zustand create(); omit to prevent deep type inference
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [siteGroupId]);
@@ -187,30 +184,6 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
       edges: latestEdges as unknown[],
     });
   }, [orgId, siteGroupId, saveMutation]);
-
-  // SSE telemetry
-  useSiteInbound({
-    orgId,
-    siteGroupId,
-    enabled: true,
-    onMessage: (msg) => {
-      if (!msg || !isBrokerMessage(msg)) return;
-      if (typeof msg.clientId !== 'string') return; // skip framing/connected
-      const gatewayNode = nodes.find((n) => n.type === 'gateway' && n.id.startsWith(msg.clientId!.replace(/^gw-/, '')));
-      const lastMsg = { topic: msg.topic, summary: msg.payloadSummary ?? '', ts: msg.ts ?? Date.now(), source: (msg.source ?? 'sim') as 'sim' | 'board' };
-      if (gatewayNode) {
-        updateNodeTelemetry(gatewayNode.id, 'ok', 0);
-        updateNodeLastMessage(gatewayNode.id, lastMsg);
-      }
-      for (const reading of msg.readings ?? []) {
-        const sensor = nodes.find((n) => n.id === reading.sensorId);
-        if (!sensor) continue;
-        updateNodeTelemetry(sensor.id, 'ok', 0, { ts: reading.ts ?? Date.now(), value: reading.value });
-        updateNodeLastMessage(sensor.id, lastMsg);
-      }
-    },
-    onStatusChange: setSseStatus,
-  });
 
   // Connection validation
   const handleIsValidConnection = useCallback<IsValidConnection>((connection) => {
@@ -387,23 +360,6 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
             </Button>
           )}
 
-          {/* SSE status */}
-          <span
-            className={cn(
-              'flex items-center gap-1 text-xs',
-              sseStatus === 'connected' && 'text-green-600',
-              sseStatus === 'connecting' && 'text-yellow-600',
-              (sseStatus === 'disconnected' || sseStatus === 'error') && 'text-gray-400',
-            )}
-            aria-label={`SSE: ${sseStatus}`}
-          >
-            {sseStatus === 'connected' && <Wifi className="h-3 w-3" />}
-            {sseStatus === 'connecting' && <Loader2 className="h-3 w-3 animate-spin" />}
-            {(sseStatus === 'disconnected' || sseStatus === 'error') && <WifiOff className="h-3 w-3" />}
-            {sseStatus === 'connected' ? 'Live' : sseStatus === 'connecting' ? 'Connecting…' : 'Disconnected'}
-          </span>
-
-          <SimulationToggle orgId={orgId} siteGroupId={siteGroupId} />
           <TopicSchemaPill />
 
           <Button size="sm" onClick={() => setApplyOpen(true)} aria-label="Apply pipeline configuration" disabled={hasOrphans} title={hasOrphans ? 'N nodes have unknown device types — migrate or delete before saving/applying' : undefined}>

@@ -13,6 +13,7 @@
   "dependencies": {
     "@controlai-web/api": "workspace:*",
     "@controlai-web/db": "workspace:*",
+    "@controlai-web/shared-types": "workspace:*",
     "@hono/node-server": "^2.0.3",
     "cbor-x": "^1.5.9",
     "hono": "^4.6.0",

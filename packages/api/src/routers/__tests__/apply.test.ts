@@ -26,7 +26,7 @@ describe('apply §7 ops', () => {
       { tenants: [{ id: 't1' }], sites: [{ id: 's1', tenantId: 't1', broker: { kind: 'mosquitto' }, ingest: { direction: 'uni' } }] },
       't1',
       [{ canvasNodeId: 'broker-1', controlaiTenantId: 't1', controlaiSiteId: 's1' }],
-      new Map([['broker-1', { siteId: 's1' }]]),
+      new Map([['broker-1', { controlaiTenantId: 't1', controlaiSiteId: 's1' }]]),
     );
     expect(plan.ops.map((o) => o.type)).toEqual(['configureDriver', 'setBrokerKind', 'setIngestMode', 'setRetentionDays']);
   });
@@ -35,11 +35,54 @@ describe('apply §7 ops', () => {
     const nodes = [{ id: 'broker-1', type: 'device', data: { deviceTypeId: 'core-generic-broker', kind: 'mosquitto' } }];
     const daemonState = { tenants: [{ id: 't1' }], sites: [{ id: 's1', tenantId: 't1', broker: { kind: 'mosquitto' } }] };
     const existingSites = [{ canvasNodeId: 'broker-1', controlaiTenantId: 't1', controlaiSiteId: 's1' }];
-    const devices = new Map([['broker-1', { siteId: 's1' }]]);
+    const devices = new Map([['broker-1', { controlaiTenantId: 't1', controlaiSiteId: 's1' }]]);
     const a = synthesizePlan(nodes, [], daemonState, 't1', existingSites, devices);
     const b = synthesizePlan(nodes, [], daemonState, 't1', existingSites, devices);
     expect(a.planHash).toBe(b.planHash);
     expect(a.ops).toHaveLength(1);
+  });
+
+  it('device binding with controlaiSiteId matching daemon site suppresses createSite', () => {
+    // Broker canvas node 'broker-1' has a device row whose bound Broker row
+    // has controlaiTenantId='t1', controlaiSiteId='ste_active'. That site
+    // exists in daemonState → no createSite should be emitted.
+    const plan = synthesizePlan(
+      [{ id: 'broker-1', type: 'device', data: { deviceTypeId: 'core-generic-broker', kind: 'mosquitto' } }],
+      [],
+      { tenants: [{ id: 't1' }], sites: [{ id: 'ste_active', tenantId: 't1', broker: { kind: 'mosquitto' } }] },
+      't1',
+      [],
+      new Map([['broker-1', { controlaiTenantId: 't1', controlaiSiteId: 'ste_active' }]]),
+    );
+    expect(plan.ops.map((o) => o.type)).not.toContain('createSite');
+    expect(plan.ops.map((o) => o.type)).toContain('configureDriver');
+  });
+
+  it('existingSite binding (no device binding) with controlaiSiteId in daemonState suppresses createSite', () => {
+    // Device binding is absent, but existingSites has a row for this broker node
+    // with a daemon site that exists → no createSite.
+    const plan = synthesizePlan(
+      [{ id: 'broker-1', type: 'device', data: { deviceTypeId: 'core-generic-broker', kind: 'mosquitto' } }],
+      [],
+      { tenants: [{ id: 't1' }], sites: [{ id: 'ste_active', tenantId: 't1', broker: { kind: 'mosquitto' } }] },
+      't1',
+      [{ canvasNodeId: 'broker-1', controlaiTenantId: 't1', controlaiSiteId: 'ste_active' }],
+      undefined,
+    );
+    expect(plan.ops.map((o) => o.type)).not.toContain('createSite');
+  });
+
+  it('no device binding and no existingSite binding emits createSite', () => {
+    // Neither device binding nor existingSite match the broker node → createSite required.
+    const plan = synthesizePlan(
+      [{ id: 'broker-1', type: 'device', data: { deviceTypeId: 'core-generic-broker', kind: 'mosquitto' } }],
+      [],
+      { tenants: [{ id: 't1' }], sites: [] },
+      't1',
+      [],
+      undefined,
+    );
+    expect(plan.ops.map((o) => o.type)).toContain('createSite');
   });
 
   it('executeOp supports idempotent 409 for new patch ops', async () => {

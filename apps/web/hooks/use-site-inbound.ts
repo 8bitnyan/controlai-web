@@ -42,8 +42,10 @@ export function useSiteInbound({ orgId, siteGroupId, enabled = true, onMessage, 
             onMessage?.(parsed);
             return;
           }
-          const brokerMessage = parsed as SseBrokerMessage;
-          onMessage?.({ ...brokerMessage, siteGroupId: brokerMessage.poolId });
+          const brokerMessage = parsed as SseBrokerMessage & { siteGroupId?: string };
+          // Simulator inbound events already carry `siteGroupId` (+ `readings`);
+          // mqtt-bridge events carry `poolId`. Accept either so both transports work.
+          onMessage?.({ ...brokerMessage, siteGroupId: brokerMessage.siteGroupId ?? brokerMessage.poolId });
         } catch {}
       };
       es.onerror = () => {

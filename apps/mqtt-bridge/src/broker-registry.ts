@@ -5,7 +5,6 @@ import { LRUCache } from 'lru-cache';
 import type { BrokerConfig } from './mqtt-manager';
 import { decryptToken } from './crypto';
 
-const tenantCaCache = new Map<string, string>();
 const brokerConfigCache = new LRUCache<string, { value: BrokerConfig; cachedAt: number }>({
   max: 256,
   ttl: 15_000,
@@ -37,7 +36,23 @@ export async function getBrokerConfig(siteId: string): Promise<BrokerConfig | nu
   const resolved = await resolveBrokerChain(siteId, prisma);
 
   if (!resolved) return null;
-  if (!resolved.endpoint || !resolved.mqttCert || !resolved.mqttKey || !resolved.tlsServername || !resolved.controlaiTenantId) {
+  if (
+    !resolved.endpoint ||
+    !resolved.mqttCert ||
+    !resolved.mqttKey ||
+    !resolved.tlsServername ||
+    !resolved.controlaiTenantId
+  ) {
+    return null;
+  }
+
+  // Fail-closed: if the broker has no persisted CA we cannot establish a
+  // verified mTLS connection.  Returning null skips this pool and logs a clear
+  // message instead of silently connecting with rejectUnauthorized:false.
+  if (!resolved.mqttCa) {
+    console.warn(
+      `[broker-registry] pool ${poolId} has no persisted CA (mqttCa is null); skipping — re-mint credentials via Apply or rotateBoardCert to populate`,
+    );
     return null;
   }
 
@@ -45,59 +60,18 @@ export async function getBrokerConfig(siteId: string): Promise<BrokerConfig | nu
   const host = new URL(brokerUrl).hostname;
   const mqttPort = 8883;
 
-  const broker = await prisma.broker.findUnique({
-    where: { id: siteId },
-    include: {
-      site: {
-        include: {
-          project: {
-            include: { instance: true },
-          },
-        },
-      },
-    },
-  });
-  if (!broker) return null;
-
-  const instance = broker.site.project.instance;
-  const baseURL = instance.baseURL.replace(/\/$/, '');
-
-  let caCert = tenantCaCache.get(resolved.controlaiTenantId);
-  if (!caCert) {
-    try {
-      const token = decryptToken(instance.bearerTokenEnc);
-      const caResp = await fetch(`${baseURL}/v1/tenants/${resolved.controlaiTenantId}/pki/ca`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (caResp.ok) {
-        const caJson = (await caResp.json()) as { ca_pem?: string };
-        if (caJson.ca_pem) {
-          caCert = caJson.ca_pem;
-          tenantCaCache.set(resolved.controlaiTenantId, caJson.ca_pem);
-        }
-      } else {
-        console.warn(
-          `[broker-registry] daemon /pki/ca returned ${caResp.status} for tenant ${resolved.controlaiTenantId}; falling back to rejectUnauthorized:false`,
-        );
-      }
-    } catch (err) {
-      console.warn(
-        `[broker-registry] CA fetch failed for tenant ${resolved.controlaiTenantId} (${err instanceof Error ? err.message : String(err)}); falling back to rejectUnauthorized:false`,
-      );
-    }
-  }
-
-  // `Broker.mqttCert` / `Broker.mqttKey` are stored AES-256-GCM encrypted
-  // (see systemDefaults.rotateBoardCert → encryptToken). mqtt.js needs raw
-  // PEM, so decrypt here before handing them off.
+  // `Broker.mqttCert` / `Broker.mqttKey` / `Broker.mqttCa` are stored
+  // AES-256-GCM encrypted (encryptToken). mqtt.js needs raw PEM.
   let clientCertPem: string;
   let clientKeyPem: string;
+  let caCert: string;
   try {
     clientCertPem = decryptToken(resolved.mqttCert);
     clientKeyPem = decryptToken(resolved.mqttKey);
+    caCert = decryptToken(resolved.mqttCa);
   } catch (err) {
     console.warn(
-      `[broker-registry] cert decryption failed for pool ${poolId} (${err instanceof Error ? err.message : String(err)})`,
+      `[broker-registry] credential decryption failed for pool ${poolId} (${err instanceof Error ? err.message : String(err)})`,
     );
     return null;
   }

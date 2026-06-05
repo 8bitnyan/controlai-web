@@ -160,18 +160,18 @@ export function happyPathScript(): MockScript {
     { onWrite: /^$|^\?$/, respond: 'CLI> ' },
     { onWrite: /^group_id\s+.+$/i, respond: ['group_id set to: value', 'CLI> '] },
     { onWrite: /^broker\s+.+$/i, respond: ['broker set to: value', 'CLI> '] },
-    { onWrite: /^certca\s+set$/i, respond: 'CA cert input mode...' },
+    { onWrite: /^certca\s+set$/i, respond: ['CA cert input mode...', 'CLI> '] },
     { onWrite: /^(?=.{9,}$)[0-9A-F]+$/i },
     {
       onWrite: /^certca\s+end$/i,
       respond: ['Cert stored: 1234 bytes DER (saved to flash).', 'CLI> '],
     },
-    { onWrite: /^certclient\s+set$/i, respond: 'Client cert input mode...' },
+    { onWrite: /^certclient\s+set$/i, respond: ['Client cert input mode...', 'CLI> '] },
     {
       onWrite: /^certclient\s+end$/i,
       respond: ['Cert stored: 1234 bytes DER (saved to flash).', 'CLI> '],
     },
-    { onWrite: /^certkey\s+set$/i, respond: 'Private key input mode...' },
+    { onWrite: /^certkey\s+set$/i, respond: ['Private key input mode...', 'CLI> '] },
     {
       onWrite: /^certkey\s+end$/i,
       respond: ['Cert stored: 1234 bytes DER (saved to flash).', 'CLI> '],

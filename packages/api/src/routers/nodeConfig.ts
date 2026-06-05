@@ -2,6 +2,8 @@ import { TRPCError } from '@trpc/server';
 import { assertKnownDeviceType } from '@controlai-web/shared-types';
 import { z } from 'zod';
 import { createDeviceInternal, deleteDeviceInternal } from '../lib/device-internal';
+import { resolveRs485Owner } from '../lib/rs485-ownership';
+import type { OwnerResolvable, OwnerResolvableEdge } from '../lib/rs485-ownership';
 import { router, orgProcedure } from '../trpc';
 
 export const nodeConfigRouter = router({
@@ -177,26 +179,27 @@ export const nodeConfigRouter = router({
       const added = newNodes.filter((n) => !prevIds.has(n.id));
       const removed = previousNodes.filter((n) => !newIds.has(n.id));
 
-      const findParentCanvasNodeId = (canvasNodeId: string): string | null => {
-        const edge = newEdges.find((candidate) => candidate.target === canvasNodeId);
-        return edge?.source ?? null;
+      // Fetch all current device rows for nodes present in the new config.
+      // Used for both adding new nodes (parent lookup) and reconciling ownership
+      // of existing nodes without N+1 queries.
+      const currentDevices = await ctx.prisma.device.findMany({
+        where: { siteId: input.siteGroupId, canvasNodeId: { in: newNodes.map((n) => n.id) } },
+        select: { deviceKey: true, canvasNodeId: true, parentDeviceKey: true },
+      });
+      const deviceByCanvasNodeId = new Map(currentDevices.map((d) => [d.canvasNodeId, d]));
+
+      const resolvedOwnerDeviceKey = (nodeId: string): string | null => {
+        const ownerCanvasNodeId = resolveRs485Owner(
+          newNodes.find((n) => n.id === nodeId) as OwnerResolvable,
+          newNodes as OwnerResolvable[],
+          newEdges as OwnerResolvableEdge[],
+        );
+        if (!ownerCanvasNodeId) return null;
+        return deviceByCanvasNodeId.get(ownerCanvasNodeId)?.deviceKey ?? null;
       };
 
       for (const node of added) {
-        const parentCanvasNodeId = findParentCanvasNodeId(node.id);
-        let parentDeviceKey: string | null = null;
-        if (parentCanvasNodeId) {
-          const parent = await ctx.prisma.device.findUnique({
-            where: {
-              siteId_canvasNodeId: {
-                siteId: input.siteGroupId,
-                canvasNodeId: parentCanvasNodeId,
-              },
-            },
-            select: { deviceKey: true },
-          });
-          parentDeviceKey = parent?.deviceKey ?? null;
-        }
+        const parentDeviceKey = resolvedOwnerDeviceKey(node.id);
 
         await createDeviceInternal(
           {
@@ -230,6 +233,26 @@ export const nodeConfigRouter = router({
           orgId: ctx.orgId!,
           userId: ctx.userId,
         });
+      }
+
+      // Reconcile RS-485 ownership for ALL pre-existing nodes in the config.
+      // This heals: gateways wrongly parented under sensors, sensors reparented
+      // after the fact, and sensors disconnected from their gateway.
+      const addedIds = new Set(added.map((n) => n.id));
+      for (const node of newNodes) {
+        if (addedIds.has(node.id)) continue; // already handled above
+        const existing = deviceByCanvasNodeId.get(node.id);
+        if (!existing) continue;
+
+        const desiredParentDeviceKey = resolvedOwnerDeviceKey(node.id);
+        const currentParentDeviceKey = existing.parentDeviceKey ?? null;
+
+        if (desiredParentDeviceKey !== currentParentDeviceKey) {
+          await ctx.prisma.device.update({
+            where: { deviceKey: existing.deviceKey },
+            data: { parentDeviceKey: desiredParentDeviceKey },
+          });
+        }
       }
 
       return persisted;

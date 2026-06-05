@@ -30,6 +30,8 @@ interface FloorPlanSidebarProps {
   floorPlans: FloorPlanGeoItem[];
   focusedFloorPlanId: string | null;
   onFocus: (floorPlanId: string | null) => void;
+  /** Optional callback to open the site-location dialog from the sidebar CTA. */
+  onSetSiteLocation?: () => void;
   className?: string;
 }
 
@@ -40,6 +42,7 @@ export function FloorPlanSidebar({
   floorPlans,
   focusedFloorPlanId,
   onFocus,
+  onSetSiteLocation,
   className,
 }: FloorPlanSidebarProps) {
   const utils = trpc.useUtils();
@@ -90,6 +93,19 @@ export function FloorPlanSidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y">
+        {/* Site-location CTA banner — shown when site has no coordinate */}
+        {!siteCoordinate && onSetSiteLocation && (
+          <div className="px-4 py-3 bg-muted/60 border-b flex flex-col gap-2">
+            <p className="text-xs text-muted-foreground leading-snug">
+              Set this site&apos;s location to start placing floor plans on the map.
+            </p>
+            <Button size="sm" onClick={onSetSiteLocation} className="w-full">
+              <MapPin className="h-3.5 w-3.5 mr-1.5" aria-hidden />
+              Set site location
+            </Button>
+          </div>
+        )}
+
         {/* Placed section */}
         {placedFloorPlans.length > 0 && (
           <>

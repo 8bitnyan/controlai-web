@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useCanvasStore, type DeviceRow } from '../canvas-store';
+import type { Node, Edge } from '@xyflow/react';
 
 const makeDevice = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
   deviceKey: 'dev_1',
@@ -8,7 +9,6 @@ const makeDevice = (overrides: Partial<DeviceRow> = {}): DeviceRow => ({
   shadowUuid: 'shadow_1',
   simulationDesired: true,
   config: {},
-  telemetry: [],
   ...overrides,
 });
 
@@ -44,51 +44,21 @@ describe('canvas-store nodeDevices', () => {
     expect(useCanvasStore.getState().getDeviceByCanvasNodeId('node-1')?.deviceKey).toBe('dev_1');
     expect(useCanvasStore.getState().getDeviceByCanvasNodeId('node-2')?.deviceKey).toBe('dev_2');
   });
+});
 
-  it('getDevicesBySimulationDesired classifies all-true/all-false/mixed', () => {
-    useCanvasStore
-      .getState()
-      .bulkSetNodeDevices([
-        { canvasNodeId: 'a', device: makeDevice({ simulationDesired: true }) },
-        { canvasNodeId: 'b', device: makeDevice({ deviceKey: 'dev_2', simulationDesired: true }) },
-      ]);
+describe('canvas-store loadConfig', () => {
+  beforeEach(() => {
+    useCanvasStore.setState({ nodeDevices: new Map() });
+  });
 
-    expect(useCanvasStore.getState().getDevicesBySimulationDesired()).toEqual({
-      allDesired: true,
-      allNotDesired: false,
-      mixed: false,
-    });
+  it('preserves nodeDevices on same-site refetch (does not wipe live telemetry)', () => {
+    const device = makeDevice({ deviceKey: 'dev_persist' });
+    useCanvasStore.getState().setNodeDevice('node-abc', device);
 
-    useCanvasStore
-      .getState()
-      .bulkSetNodeDevices([
-        { canvasNodeId: 'a', device: makeDevice({ simulationDesired: false }) },
-        {
-          canvasNodeId: 'b',
-          device: makeDevice({ deviceKey: 'dev_2', simulationDesired: false }),
-        },
-      ]);
+    // Simulate a post-save nodeConfig.load refetch calling loadConfig for the same site
+    useCanvasStore.getState().loadConfig([] as Node[], [] as Edge[]);
 
-    expect(useCanvasStore.getState().getDevicesBySimulationDesired()).toEqual({
-      allDesired: false,
-      allNotDesired: true,
-      mixed: false,
-    });
-
-    useCanvasStore
-      .getState()
-      .bulkSetNodeDevices([
-        { canvasNodeId: 'a', device: makeDevice({ simulationDesired: true }) },
-        {
-          canvasNodeId: 'b',
-          device: makeDevice({ deviceKey: 'dev_2', simulationDesired: false }),
-        },
-      ]);
-
-    expect(useCanvasStore.getState().getDevicesBySimulationDesired()).toEqual({
-      allDesired: false,
-      allNotDesired: false,
-      mixed: true,
-    });
+    // nodeDevices must still be intact — the flap fix
+    expect(useCanvasStore.getState().getDeviceByCanvasNodeId('node-abc')).toEqual(device);
   });
 });

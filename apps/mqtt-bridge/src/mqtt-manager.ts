@@ -2,6 +2,7 @@ import mqtt, { type MqttClient } from 'mqtt';
 import { checkServerIdentity as tlsCheckServerIdentity } from 'node:tls';
 import { decode as cborDecode } from 'cbor-x';
 import { descendantsOfPool, getPoolId } from '@controlai-web/api';
+import { normalizeDecodedInbound } from '@controlai-web/shared-types';
 import { prisma } from '@controlai-web/db';
 import { sseFanout } from './sse-fanout';
 import { writeMessage } from './redis-writer';
@@ -241,6 +242,30 @@ function createClient(poolId: string, config: BrokerConfig): void {
       }
     }
 
+    // ── Live emit: fire immediately after decode, before any DB work ──────────
+    // This ensures SSE latency is never gated by IncomingDevice persistence.
+    const normalized = normalizeDecodedInbound(
+      parsed as Record<string, unknown> | undefined,
+      { topic, siteGroupId: poolId, ts: Date.now() },
+    );
+    // Keep poolId at the top level (client maps poolId → siteGroupId).
+    // Fall back to raw shape if topic doesn't match modules/... pattern.
+    const message = JSON.stringify(
+      normalized
+        ? { ...normalized, poolId }
+        : {
+            poolId,
+            topic,
+            payload: parsed,
+            timestamp: new Date().toISOString(),
+            ...(parseError ? { parseError } : {}),
+          },
+    );
+
+    sseFanout.emit(poolId, message);
+    void writeMessage(poolId, topic, parsed);
+
+    // ── Discovery / persistence: fire-and-forget, never gates live emit ──────
     const extracted = extractHwidFromTopic(topic);
     if (extracted?.msgType === 'NDATA') {
       const clientId = extracted.hwid;
@@ -265,6 +290,7 @@ function createClient(poolId: string, config: BrokerConfig): void {
         .catch((err: unknown) => logger.warn({ event: 'device-lastseen-update-failed', err }));
     }
 
+    void (async () => {
     if (extracted) {
       try {
         const descendants = await getDescendantsForPool(poolId);
@@ -454,17 +480,7 @@ function createClient(poolId: string, config: BrokerConfig): void {
         logger.warn({ event: 'incoming-device-upsert-failed', err });
       }
     }
-
-    const message = JSON.stringify({
-      poolId,
-      topic,
-      payload: parsed,
-      timestamp: new Date().toISOString(),
-      ...(parseError ? { parseError } : {}),
-    });
-
-    sseFanout.emit(poolId, message);
-    void writeMessage(poolId, topic, parsed);
+    })();
   });
 
   client.on('error', (err) => {

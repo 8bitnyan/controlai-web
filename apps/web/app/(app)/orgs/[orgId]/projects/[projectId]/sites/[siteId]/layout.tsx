@@ -5,6 +5,9 @@ import { Breadcrumb } from '@/components/layout/breadcrumb';
 import { SiteLastVisitedTracker } from '@/components/layout/site-last-visited-tracker';
 import { SiteTabClient } from './site-tab-client';
 import { SiteLocationButton } from './site-location-button';
+import { LiveTelemetryProvider } from '@/components/live-telemetry-provider';
+import { SimulationToggle } from '@/components/canvas/simulation-toggle';
+import { LiveBrokerLogPopup } from '@/components/brokers/live-broker-log-popup';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -56,17 +59,23 @@ export default async function SiteGroupLayout({ children, params }: LayoutProps)
             { label: site.name },
           ]}
         />
-        <div className="mt-1 flex items-center gap-2">
-          <h1 className="text-xl font-bold">{site.name}</h1>
-          <SiteLocationButton
-            orgId={orgId}
-            siteId={siteId}
-            initialLocation={{
-              latitude: (site as any).latitude ?? null,
-              longitude: (site as any).longitude ?? null,
-              address: (site as any).address ?? null,
-            }}
-          />
+        <div className="mt-1 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <h1 className="text-xl font-bold">{site.name}</h1>
+            <SiteLocationButton
+              orgId={orgId}
+              siteId={siteId}
+              initialLocation={{
+                latitude: (site as any).latitude ?? null,
+                longitude: (site as any).longitude ?? null,
+                address: (site as any).address ?? null,
+              }}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <LiveBrokerLogPopup />
+            <SimulationToggle orgId={orgId} siteGroupId={siteId} />
+          </div>
         </div>
 
         {/* Tab row */}
@@ -87,7 +96,9 @@ export default async function SiteGroupLayout({ children, params }: LayoutProps)
       </div>
 
       {/* Page content */}
-      <div className="flex-1 overflow-auto">{children}</div>
+      <LiveTelemetryProvider orgId={orgId} siteId={siteId}>
+        <div className="flex-1 overflow-auto">{children}</div>
+      </LiveTelemetryProvider>
     </div>
   );
 }

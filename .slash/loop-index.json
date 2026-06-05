@@ -24,6 +24,18 @@
       "changeId": "fix-simulator-gateway-graph-resolution",
       "batchId": "ralph_20260603-174309-spec-fix-simulator-gateway-graph-resolution",
       "startedAt": "2026-06-03T08:43:12.026Z"
+    },
+    {
+      "runId": "20260605-111048-spec-add-building-plan-hierarchy",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260605-111048-spec-add-building-plan-hierarchy/.slash/ralph/20260605-111048-spec-add-building-plan-hierarchy",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260605-111048-spec-add-building-plan-hierarchy",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "add-building-plan-hierarchy",
+      "batchId": "ralph_20260605-111048-spec-add-building-plan-hierarchy",
+      "startedAt": "2026-06-05T02:10:50.128Z"
     }
   ]
 }

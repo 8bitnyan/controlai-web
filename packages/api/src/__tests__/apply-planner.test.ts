@@ -174,7 +174,10 @@ describe('synthesizePlan', () => {
   });
 
   describe('Device binding', () => {
-    it('prefers Device.siteId binding for broker node over legacy canvasNodeId site', () => {
+    it('deviceBindingsByCanvasNodeId daemon fields take priority over existingSites controlaiSiteId', () => {
+      // The device binding map (built from the bound Broker row's daemon fields) has
+      // controlaiSiteId='site-from-device'. existingSites has a different controlaiSiteId
+      // that is NOT in daemonState. The binding map should win → no createSite.
       const nodes = [
         {
           id: 'broker-1',
@@ -192,16 +195,19 @@ describe('synthesizePlan', () => {
         {
           canvasNodeId: 'broker-1',
           controlaiTenantId: 'tenant-1',
-          controlaiSiteId: 'legacy-site-by-canvas-node',
-          deviceSiteId: 'site-from-device',
+          controlaiSiteId: 'stale-canvas-site-not-in-daemon',
         },
       ];
 
-      const plan = synthesizePlan(nodes, [], daemonState, 'tenant-1', existingSites);
+      const deviceBindings = new Map([
+        ['broker-1', { controlaiTenantId: 'tenant-1', controlaiSiteId: 'site-from-device' }],
+      ]);
+
+      const plan = synthesizePlan(nodes, [], daemonState, 'tenant-1', existingSites, deviceBindings);
       expect(plan.ops.map((o) => o.type)).not.toContain('createSite');
     });
 
-    it('falls back to legacy canvasNodeId binding when Device.siteId is null', () => {
+    it('falls back to existingSite controlaiSiteId when deviceBindingsByCanvasNodeId absent', () => {
       const nodes = [
         {
           id: 'broker-legacy',
@@ -220,7 +226,6 @@ describe('synthesizePlan', () => {
           canvasNodeId: 'broker-legacy',
           controlaiTenantId: 'tenant-1',
           controlaiSiteId: 'legacy-site',
-          deviceSiteId: null,
         },
       ];
 

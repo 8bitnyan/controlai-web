@@ -4,7 +4,7 @@ import mqtt, { type MqttClient } from 'mqtt';
 import pino from 'pino';
 import { prisma } from '@controlai-web/db';
 import { Counter } from 'prom-client';
-import { TokenBucket } from '@controlai-web/shared-types';
+import { TokenBucket, normalizeDecodedInbound } from '@controlai-web/shared-types';
 import { decryptToken } from './crypto.js';
 import type { GatewayDTO, InboundEvent, SensorConfig } from './types.js';
 import { getDeviceType } from '@controlai-web/shared-types';
@@ -141,146 +141,31 @@ function maybeDumpBoardPayload(key: string, decoded: unknown, raw: Buffer): void
   }
 }
 
-/**
- * Convert a CBOR-decoded id field (Buffer / Uint8Array / number[]) into the
- * 24-char uppercase hex string used as `Device.realUuid` in the registration
- * spec (matches `parseStatusOutput.bus485.children[].raw`).
- *
- * Returns `null` if the input is not a recognized binary id container — caller
- * keeps the raw payload field unchanged in that case.
- */
-function idBufferToHex(id: unknown): string | null {
-  let bytes: number[] | null = null;
-  if (id instanceof Uint8Array) bytes = Array.from(id);
-  else if (Array.isArray(id) && id.every((n) => typeof n === 'number' && n >= 0 && n <= 255)) bytes = id as number[];
-  else if (id && typeof id === 'object' && (id as { type?: string }).type === 'Buffer' && Array.isArray((id as { data?: unknown[] }).data)) {
-    bytes = (id as { data: number[] }).data;
-  }
-  if (!bytes || bytes.length !== 12) return null;
-  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-}
-
-/**
- * DAEJAK D-channel readings live under `decoded.info` as named keys
- * (angX/angY/angZ/accX/accY/accZ/temp/kine/…). Convert each numeric channel
- * into a flat reading row tagged with the child's hardware id so the UI can
- * match it against `Device.realUuid`.
- *
- * Field-name agnostic: every finite-number entry under info becomes a
- * `<hwid>:<channel>` reading. Works for any future firmware that exposes
- * channels under `info`.
- */
-function extractInfoChannelReadings(decoded: Record<string, unknown>, ts: number): Array<{ sensorId: string; value: number; ts: number }> {
-  const info = decoded.info as Record<string, unknown> | undefined;
-  if (!info || typeof info !== 'object') return [];
-  const hwid = idBufferToHex(decoded.id);
-  if (!hwid) return [];
-  const out: Array<{ sensorId: string; value: number; ts: number }> = [];
-  for (const [key, raw] of Object.entries(info)) {
-    if (typeof raw !== 'number' || !Number.isFinite(raw)) continue;
-    out.push({ sensorId: `${hwid}:${key}`, value: raw, ts });
-  }
-  return out;
-}
-
-export function parseInboundEvent(params: { topic: string; payload: Buffer; siteGroupId: string; gatewayClientId: string }): InboundEvent | null {
+export function parseInboundEvent(params: {
+  topic: string;
+  payload: Buffer;
+  siteGroupId: string;
+  gatewayClientId: string;
+}): InboundEvent | null {
+  // Decode the raw CBOR buffer (kept here so shared-types stays cbor-free),
+  // then delegate all normalization to the shared normalizer.
   // preserved for wire-compat — see design.md Decision 6
-  const parts = params.topic.split('/');
-  if (parts.length < 4 || parts[0] !== 'modules') return null;
-  const msgType = parts[2] ?? '';
-  const clientId = parts[3] ?? '';
-  if (!msgType || !clientId) return null;
-  const ts = Date.now();
-  let readings: Array<{ sensorId: string; value: number; ts: number }> | undefined;
-  let payloadSummary = msgType;
   let decoded: Record<string, unknown> | undefined;
-  let children: Array<Record<string, unknown>> | undefined;
-  // 'sim' = our simulator's own publishes (type:'MAIN'); 'board' = real firmware
-  // (type:'DAEJAK_*' or anything else). Source can't be derived from clientId
-  // alone — post-handshake the physical board reuses the gateway's clientId
-  // when published via the bridge, and pre-handshake it uses its own hw id.
-  let source: 'sim' | 'board' = 'board';
   try {
     decoded = decode(params.payload) as Record<string, unknown>;
-    maybeDumpBoardPayload(`${params.siteGroupId}-${msgType}-${clientId}`, decoded, params.payload);
-
-    // Source detection by payload `type` discriminator. Our cbor-codec.ts
-    // encodes simulator NDATA with type='MAIN'; real DAEJAK firmware uses
-    // type='DAEJAK_MAIN' / 'DAEJAK_VM' / 'DAEJAK_*'. This is robust against
-    // the clientId collision after registration.
-    const payloadType = typeof decoded?.type === 'string' ? (decoded.type as string) : '';
-    source = payloadType === 'MAIN' ? 'sim' : 'board';
-
-    // ── Children enumeration ────────────────────────────────────────────────
-    // NBIRTH/NDATA from DAEJAK_MAIN embed the RS-485 child roster under
-    // `info.devices[]`. Normalize each child so the UI can join on hex hwid.
-    const infoDevices =
-      decoded?.info && typeof decoded.info === 'object' && Array.isArray((decoded.info as Record<string, unknown>).devices)
-        ? ((decoded.info as Record<string, unknown>).devices as unknown[])
-        : null;
-    const topLevelChildren =
-      (Array.isArray(decoded?.children) && decoded.children) ||
-      (Array.isArray(decoded?.devices) && decoded.devices) ||
-      (Array.isArray(decoded?.modules) && decoded.modules) ||
-      null;
-    const rawChildren = infoDevices ?? topLevelChildren;
-    if (rawChildren) {
-      children = rawChildren.map((c): Record<string, unknown> => {
-        const obj: Record<string, unknown> =
-          c && typeof c === 'object' ? (c as Record<string, unknown>) : { value: c };
-        const hwid = idBufferToHex((obj as { id?: unknown }).id);
-        return hwid ? { ...obj, idHex: hwid } : obj;
-      });
-    }
-
-    // ── Readings extraction ────────────────────────────────────────────────
-    // Three shapes supported, in priority order:
-    //   1. decoded.readings[] (our sim's wrapper format)
-    //   2. decoded.info.{namedChannel} on D-channel msgs (real DAEJAK_VM:
-    //      DBIRTH/DDATA → flatten each numeric info entry to a reading keyed
-    //      `<hwid>:<channel>`)
-    const rawReadings = Array.isArray(decoded?.readings) ? decoded.readings : [];
-    if (rawReadings.length > 0) {
-      readings = rawReadings.map((item) => {
-        const row = item as Record<string, unknown>;
-        const sensorId = typeof row.sensorId === 'string' ? row.sensorId : null;
-        const value = typeof row.value === 'number' ? row.value : null;
-        const readingTs = typeof row.ts === 'number' ? row.ts : ts;
-        return sensorId && value !== null ? { sensorId, value, ts: readingTs } : null;
-      }).filter((v): v is { sensorId: string; value: number; ts: number } => v !== null);
-    } else if ((msgType === 'DDATA' || msgType === 'DBIRTH') && decoded) {
-      readings = extractInfoChannelReadings(decoded, ts);
-    }
-
-    // ── Summary line ───────────────────────────────────────────────────────
-    if (msgType === 'NDATA') {
-      const head = (readings ?? []).slice(0, 4).map((r) => `${r.sensorId}=${r.value.toFixed(3)}`).join(', ');
-      const childTag = children?.length ? ` +${children.length} children` : '';
-      payloadSummary = `NDATA ${readings?.length ?? 0} readings${head ? `: ${head}` : ''}${childTag}`.slice(0, 240);
-    } else if (msgType === 'NBIRTH') {
-      payloadSummary = `NBIRTH ${rawReadings.length} sensors${children?.length ? ` +${children.length} children` : ''}`;
-    } else if (msgType === 'NDEATH') {
-      payloadSummary = 'NDEATH';
-    } else if (msgType === 'DBIRTH' || msgType === 'DDATA') {
-      const hwid = idBufferToHex(decoded?.id);
-      const head = (readings ?? []).slice(0, 4).map((r) => `${r.sensorId.split(':')[1]}=${r.value.toFixed(3)}`).join(', ');
-      payloadSummary = `${msgType} ${hwid ?? '?'} ${readings?.length ?? 0}ch${head ? `: ${head}` : ''}`.slice(0, 240);
-    }
+    maybeDumpBoardPayload(
+      `${params.siteGroupId}-${params.topic.split('/')[2] ?? ''}-${params.topic.split('/')[3] ?? ''}`,
+      decoded,
+      params.payload,
+    );
   } catch {
-    payloadSummary = `${msgType} (decode failed)`;
+    // decode failed — pass undefined so normalizer still returns a summary event
   }
-  return {
-    siteGroupId: params.siteGroupId,
+  return normalizeDecodedInbound(decoded, {
     topic: params.topic,
-    msgType,
-    clientId,
-    ts,
-    payloadSummary,
-    readings,
-    children,
-    decoded,
-    source,
-  };
+    siteGroupId: params.siteGroupId,
+    ts: Date.now(),
+  });
 }
 
 async function loadGateway(gatewayId: string): Promise<GatewayDTO & {

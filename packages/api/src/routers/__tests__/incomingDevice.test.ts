@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appRouter } from '../../root';
 
 vi.mock('../../lib/pool-descendants', () => ({ descendantsOfPool: vi.fn() }));
+vi.mock('../../lib/daemon-client', () => ({ callDaemon: vi.fn() }));
 
 const ORG_ID = 'cmorg000000000000000000001';
 
@@ -15,11 +16,13 @@ function makePrisma(role: 'OWNER' | 'MEMBER' = 'OWNER') {
     incomingDevice: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      findFirst: vi.fn(),
       update: vi.fn(),
       deleteMany: vi.fn(),
     },
     device: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn(), create: vi.fn() },
     broker: { findMany: vi.fn() },
+    controlaiInstance: { findFirst: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: any) => Promise<unknown>) => fn(tx)),
     __tx: tx,
   };
@@ -182,5 +185,239 @@ describe('incomingDevice router', () => {
     const where = firstCall![0].where;
     expect(where.status.in).not.toContain('LINKED');
     expect(where.status.in).not.toContain('PINNED');
+  });
+
+  // ── listClaimCandidates ─────────────────────────────────────────────────────
+
+  it('listClaimCandidates merges org NEW + factory unclaimed with correct source tags', async () => {
+    const { callDaemon } = await import('../../lib/daemon-client');
+    const p = makePrisma();
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findMany.mockResolvedValue([
+      { hwid: 'ORG-HW-1', lastSeenAt: new Date('2024-01-01'), lastTopic: 'topic/1', lastPayloadSnippet: { type: 'DAEJAK_VM' } },
+    ]);
+    p.controlaiInstance.findFirst.mockResolvedValue({ baseURL: 'http://daemon', bearerTokenEnc: 'enc' });
+    vi.mocked(callDaemon).mockResolvedValue([
+      { realUuid: 'FACTORY-HW-2', lastSeenAt: '2024-01-02T00:00:00Z', lastSignalPreview: null },
+    ]);
+
+    const result = await makeCaller(p).incomingDevice.listClaimCandidates({ orgId: ORG_ID, siteGroupId: 'sg1' });
+
+    expect(result).toHaveLength(2);
+    const org = result.find((r) => r.hwid === 'ORG-HW-1');
+    const factory = result.find((r) => r.hwid === 'FACTORY-HW-2');
+    expect(org?.source).toBe('org-discovered');
+    expect(factory?.source).toBe('factory-unclaimed');
+  });
+
+  it('listClaimCandidates de-dups by hwid and prefers org-discovered on collision', async () => {
+    const { callDaemon } = await import('../../lib/daemon-client');
+    const p = makePrisma();
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findMany.mockResolvedValue([
+      { hwid: 'SHARED-HW', lastSeenAt: new Date('2024-01-01'), lastTopic: 'topic/1', lastPayloadSnippet: null },
+    ]);
+    p.controlaiInstance.findFirst.mockResolvedValue({ baseURL: 'http://daemon', bearerTokenEnc: 'enc' });
+    vi.mocked(callDaemon).mockResolvedValue([
+      { realUuid: 'SHARED-HW', lastSeenAt: '2024-01-02T00:00:00Z', lastSignalPreview: null },
+    ]);
+
+    const result = await makeCaller(p).incomingDevice.listClaimCandidates({ orgId: ORG_ID, siteGroupId: 'sg1' });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.hwid).toBe('SHARED-HW');
+    expect(result[0]?.source).toBe('org-discovered');
+  });
+
+  it('listClaimCandidates returns only org rows when daemon is unavailable (no throw)', async () => {
+    const { callDaemon } = await import('../../lib/daemon-client');
+    const p = makePrisma();
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findMany.mockResolvedValue([
+      { hwid: 'ORG-HW-1', lastSeenAt: new Date('2024-01-01'), lastTopic: null, lastPayloadSnippet: null },
+    ]);
+    p.controlaiInstance.findFirst.mockResolvedValue({ baseURL: 'http://daemon', bearerTokenEnc: 'enc' });
+    vi.mocked(callDaemon).mockRejectedValue(new Error('daemon unavailable'));
+
+    const result = await makeCaller(p).incomingDevice.listClaimCandidates({ orgId: ORG_ID, siteGroupId: 'sg1' });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.source).toBe('org-discovered');
+  });
+
+  it('listClaimCandidates returns empty when no brokers', async () => {
+    const p = makePrisma();
+    p.broker.findMany.mockResolvedValue([]);
+    p.controlaiInstance.findFirst.mockResolvedValue(null);
+
+    const result = await makeCaller(p).incomingDevice.listClaimCandidates({ orgId: ORG_ID, siteGroupId: 'sg1' });
+    expect(result).toHaveLength(0);
+  });
+
+  it('listClaimCandidates is allowed for any org member (MEMBER role)', async () => {
+    const { callDaemon } = await import('../../lib/daemon-client');
+    const p = makePrisma('MEMBER');
+    p.broker.findMany.mockResolvedValue([]);
+    p.controlaiInstance.findFirst.mockResolvedValue(null);
+    vi.mocked(callDaemon).mockResolvedValue([]);
+
+    await expect(
+      makeCaller(p).incomingDevice.listClaimCandidates({ orgId: ORG_ID, siteGroupId: 'sg1' }),
+    ).resolves.toEqual([]);
+  });
+
+  // ── bindCandidateToNode ─────────────────────────────────────────────────────
+
+  it('bindCandidateToNode binds device and links incomingDevice in transaction', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev1',
+      registrationState: 'UNREGISTERED',
+      realUuid: null,
+    });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findMany.mockResolvedValue([
+      { id: 'in1', rootBrokerId: 'broker1', hwid: 'HW-TARGET' },
+    ]);
+    p.__tx.device.update.mockResolvedValue({ deviceKey: 'dev1', realUuid: 'HW-TARGET', registrationState: 'REGISTERED' });
+    p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in1', status: 'LINKED', linkedDeviceId: 'dev1' });
+
+    const result = await makeCaller(p).incomingDevice.bindCandidateToNode({
+      orgId: ORG_ID,
+      siteGroupId: 'sg1',
+      deviceKey: 'dev1',
+      hwid: 'HW-TARGET',
+    });
+
+    expect(p.$transaction).toHaveBeenCalledTimes(1);
+    expect(p.__tx.device.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { deviceKey: 'dev1' },
+        data: expect.objectContaining({
+          realUuid: 'HW-TARGET',
+          registrationState: 'REGISTERED',
+        }),
+      }),
+    );
+    expect(p.__tx.incomingDevice.update).toHaveBeenCalledWith({
+      where: { id: 'in1' },
+      data: { status: 'LINKED', linkedDeviceId: 'dev1' },
+    });
+    expect(result.device.realUuid).toBe('HW-TARGET');
+    expect(result.device.registrationState).toBe('REGISTERED');
+  });
+
+  it('bindCandidateToNode rejects when device is already REGISTERED', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev1',
+      registrationState: 'REGISTERED',
+      realUuid: 'EXISTING-HW',
+    });
+
+    await expect(
+      makeCaller(p).incomingDevice.bindCandidateToNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1', hwid: 'HW-TARGET' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('bindCandidateToNode rejects when device realUuid is already set', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev1',
+      registrationState: 'UNREGISTERED',
+      realUuid: 'SOME-HW',
+    });
+
+    await expect(
+      makeCaller(p).incomingDevice.bindCandidateToNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1', hwid: 'HW-TARGET' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('bindCandidateToNode is allowed for any org member (MEMBER role)', async () => {
+    const p = makePrisma('MEMBER');
+    p.device.findUnique.mockResolvedValue({
+      deviceKey: 'dev1',
+      registrationState: 'UNREGISTERED',
+      realUuid: null,
+    });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findMany.mockResolvedValue([{ id: 'in1', rootBrokerId: 'broker1', hwid: 'HW-TARGET' }]);
+    p.__tx.device.update.mockResolvedValue({ deviceKey: 'dev1', realUuid: 'HW-TARGET', registrationState: 'REGISTERED' });
+    p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in1', status: 'LINKED', linkedDeviceId: 'dev1' });
+
+    await expect(
+      makeCaller(p).incomingDevice.bindCandidateToNode({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1', hwid: 'HW-TARGET' }),
+    ).resolves.toBeDefined();
+  });
+
+  // ── resetOrphanedBinding ────────────────────────────────────────────────────
+
+  it('resetOrphanedBinding releases a LINKED incomingDevice back to NEW and preserves the orphaned Device', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev-orphan', registrationState: 'ORPHANED' });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue({ id: 'in-orphan', linkedDeviceId: 'dev-orphan', rootBrokerId: 'broker1' });
+    p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in-orphan', status: 'NEW', linkedDeviceId: null });
+
+    const result = await makeCaller(p).incomingDevice.resetOrphanedBinding({
+      orgId: ORG_ID,
+      siteGroupId: 'sg1',
+      deviceKey: 'dev-orphan',
+    });
+
+    expect(result).toEqual({ released: true, incomingId: 'in-orphan' });
+    expect(p.__tx.incomingDevice.update).toHaveBeenCalledWith({
+      where: { id: 'in-orphan' },
+      data: { status: 'NEW', linkedDeviceId: null },
+    });
+    // Device row must NOT be touched
+    expect(p.device.findUnique).toHaveBeenCalledTimes(1);
+    expect(p.__tx.device.update).not.toHaveBeenCalled();
+  });
+
+  it('resetOrphanedBinding returns released:false when no matching incomingDevice exists', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev-orphan', registrationState: 'ORPHANED' });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue(null);
+
+    const result = await makeCaller(p).incomingDevice.resetOrphanedBinding({
+      orgId: ORG_ID,
+      siteGroupId: 'sg1',
+      deviceKey: 'dev-orphan',
+    });
+
+    expect(result).toEqual({ released: false, incomingId: null });
+    expect(p.__tx.incomingDevice.update).not.toHaveBeenCalled();
+  });
+
+  it('resetOrphanedBinding throws BAD_REQUEST for a REGISTERED device', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev1', registrationState: 'REGISTERED' });
+
+    await expect(
+      makeCaller(p).incomingDevice.resetOrphanedBinding({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev1' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'ORPHANED 상태의 디바이스만 초기화할 수 있습니다' });
+  });
+
+  it('resetOrphanedBinding throws NOT_FOUND for an unknown deviceKey', async () => {
+    const p = makePrisma();
+    p.device.findUnique.mockResolvedValue(null);
+
+    await expect(
+      makeCaller(p).incomingDevice.resetOrphanedBinding({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'no-such-key' }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('resetOrphanedBinding is allowed for any org member (MEMBER role)', async () => {
+    const p = makePrisma('MEMBER');
+    p.device.findUnique.mockResolvedValue({ deviceKey: 'dev-orphan', registrationState: 'ORPHANED' });
+    p.broker.findMany.mockResolvedValue([{ id: 'broker1' }]);
+    p.incomingDevice.findFirst.mockResolvedValue({ id: 'in-orphan', linkedDeviceId: 'dev-orphan', rootBrokerId: 'broker1' });
+    p.__tx.incomingDevice.update.mockResolvedValue({ id: 'in-orphan', status: 'NEW', linkedDeviceId: null });
+
+    await expect(
+      makeCaller(p).incomingDevice.resetOrphanedBinding({ orgId: ORG_ID, siteGroupId: 'sg1', deviceKey: 'dev-orphan' }),
+    ).resolves.toEqual({ released: true, incomingId: 'in-orphan' });
   });
 });

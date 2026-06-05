@@ -18,6 +18,7 @@ import { NaverMap, type MapMarker } from '@/components/maps/naver-map';
 import { Badge } from '@/components/ui/badge';
 import { MapPin, ArrowRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { trpc } from '@/lib/trpc/client';
 
 export interface ProjectSite {
   id: string;
@@ -83,6 +84,13 @@ function computeCenter(placed: ProjectSite[]): { lat: number; lng: number } {
 
 export function ProjectMapView({ orgId, projectId, sites, className }: ProjectMapViewProps) {
   const router = useRouter();
+  const utils = trpc.useUtils();
+  const updateLocation = trpc.site.update.useMutation({
+    onSuccess: () => {
+      utils.site.list.invalidate({ orgId });
+      router.refresh();
+    },
+  });
 
   const placedSites = useMemo(
     () => sites.filter((s) => s.latitude != null && s.longitude != null),
@@ -109,8 +117,12 @@ export function ProjectMapView({ orgId, projectId, sites, className }: ProjectMa
             `/orgs/${orgId}/projects/${projectId}/sites/${site.id}/floor-plans`,
           );
         },
+        draggable: true,
+        onDragEnd: (lat, lng) => {
+          updateLocation.mutate({ orgId, siteGroupId: site.id, latitude: lat, longitude: lng });
+        },
       })),
-    [placedSites, orgId, projectId, router],
+    [placedSites, orgId, projectId, router, updateLocation],
   );
 
   return (

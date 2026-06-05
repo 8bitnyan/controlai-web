@@ -15,6 +15,8 @@ import { proposeRegistrationMatch } from '../lib/registration-matcher';
 import { revokeCert } from '../lib/daemon-cert-revoke';
 import { appendNodeToNodeConfig } from '../lib/nodeconfig-internal';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
+import { fetchOrMintCa } from '../lib/board-cert-cache';
+import { buildTlsServername } from '../lib/tenant-id';
 
 const REGISTRATION_ACTIONS = ['gateway.register-start', 'gateway.register-proposed', 'gateway.register-success', 'gateway.register-failed', 'gateway.register-aborted', 'gateway.re-register-start', 'gateway.register-expired'] as const;
 
@@ -310,7 +312,7 @@ export const gatewayRouter = router({
 
       const brokerHost = new URL(instance.baseURL).hostname;
       const brokerPort = 8883;
-      const tlsServername = `${site.controlaiSiteId}.${site.controlaiTenantId}.${domain}`;
+      const tlsServername = buildTlsServername(site.controlaiSiteId, site.controlaiTenantId, domain);
       return {
         brokerHost,
         brokerPort,
@@ -349,7 +351,7 @@ export const gatewayRouter = router({
 
       const brokerHost = new URL(instance.baseURL).hostname;
       const brokerPort = 8883;
-      const tlsServername = `${site.controlaiSiteId}.${site.controlaiTenantId}.${domain}`;
+      const tlsServername = buildTlsServername(site.controlaiSiteId, site.controlaiTenantId, domain);
       return {
         brokerHost,
         brokerPort,
@@ -834,6 +836,80 @@ export const gatewayRouter = router({
         rootCaHex,
         clientCertHex,
         clientKeyHex,
+      };
+    }),
+
+  /**
+   * Returns the system-default provisioning bundle for a factory-unclaimed board
+   * being reprovisioned into an org's broker. The bundle contains:
+   *   - groupId / endpointURL sourced from the org site group's default broker
+   *   - rootCaHex / clientCertHex / clientKeyHex from the system root broker
+   *
+   * This mirrors the shape of getProvisioningBundle so the same Web Serial
+   * driver can consume either bundle unchanged.
+   */
+  getDefaultProvisioningBundle: orgProcedure
+    .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
+    .query(async ({ ctx, input }) => {
+      // ── 1. Resolve org's site group broker for groupId / endpointURL ──────
+      const orgBroker = await ctx.prisma.broker.findFirst({
+        where: { siteId: input.siteGroupId, site: { project: { orgId: ctx.orgId! } } },
+        orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+        select: { controlaiTenantId: true, controlaiSiteId: true, tlsServername: true },
+      });
+      if (!orgBroker) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'No broker found for the specified site group.' });
+      }
+      if (!orgBroker.controlaiTenantId || !orgBroker.tlsServername) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: '사이트 브로커가 아직 프로비저닝되지 않았습니다. 관리자에게 문의하세요.',
+        });
+      }
+
+      // ── 2. System root broker — cert material (system-default cert) ────────
+      const sysRoot = await ctx.prisma.broker.findFirst({
+        where: { isSystemRoot: true },
+        select: { controlaiTenantId: true, controlaiSiteId: true, mqttCert: true, mqttKey: true },
+      });
+      if (!sysRoot) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'System root broker not configured. Run /setup first.' });
+      }
+      if (!sysRoot.mqttCert || !sysRoot.mqttKey) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: '시스템 기본 인증서가 아직 발급되지 않았습니다. 관리자 > 시스템 기본값에서 인증서를 먼저 발급하세요.',
+        });
+      }
+
+      // ── 3. CA from daemon (shared root CA across all tenants) ──────────────
+      const instance = await resolveInstanceForOrg(ctx.orgId!, ctx.prisma);
+      if (!instance) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'Daemon instance not configured for this org.',
+        });
+      }
+      const tenantId = sysRoot.controlaiTenantId ?? orgBroker.controlaiTenantId;
+      const siteId = sysRoot.controlaiSiteId ?? orgBroker.controlaiSiteId ?? '';
+      const caPem = await fetchOrMintCa(instance, tenantId, siteId);
+      if (!caPem) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'CA 인증서를 가져올 수 없습니다. 데몬 연결을 확인하세요.',
+        });
+      }
+
+      // ── 4. Convert PEM → hex chunks for Web Serial driver ─────────────────
+      const certPem = decryptToken(sysRoot.mqttCert);
+      const keyPem = decryptToken(sysRoot.mqttKey);
+
+      return {
+        groupId: orgBroker.controlaiTenantId,
+        endpointURL: `mqtts://${orgBroker.tlsServername}:8883`,
+        rootCaHex: pemToHexChunks(caPem, 400),
+        clientCertHex: pemToHexChunks(certPem, 400),
+        clientKeyHex: pemToHexChunks(keyPem, 400),
       };
     }),
 

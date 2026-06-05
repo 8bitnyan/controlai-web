@@ -18,7 +18,6 @@ describe('canvas-store deviceTypeVersion stamping', () => {
       future: [],
       isDirty: false,
       lastSaved: null,
-      sseStatus: 'disconnected',
       nodeDevices: new Map(),
       canUndo: false,
       canRedo: false,

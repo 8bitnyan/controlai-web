@@ -9,6 +9,7 @@ export { listDeviceTypesFromCode, hydrateRegistryFromDb } from './device-types';
 export * from './token-bucket';
 export * from './registration';
 export * from './telemetry';
+export * from './inbound-normalizer';
 export * from './resolved-broker';
 export * from './sse-broker-message';
 export * from './floor-plan';

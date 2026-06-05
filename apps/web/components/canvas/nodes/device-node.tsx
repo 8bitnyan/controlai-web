@@ -14,6 +14,7 @@ import { trpc } from '@/lib/trpc/client';
 import { Badge } from '@/components/ui/badge';
 import { useCanvasStore } from '@/stores/canvas-store';
 import { NodeSparkline } from './node-sparkline';
+import { useLiveTelemetry } from '@/hooks/use-live-telemetry';
 import { Button } from '@/components/ui/button';
 import { ConnectSerialDialog } from '@/components/devices/connect-serial-dialog';
 
@@ -50,7 +51,7 @@ function collectPortTags(port: { provides?: string[]; accepts?: string[] } | und
   return Array.from(new Set(merged));
 }
 
-export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
+export default function DeviceNode({ id, data: rawData, selected, positionAbsoluteX, positionAbsoluteY }: NodeProps) {
   const data = rawData as NodeData & {
     deviceTypeId?: string;
     manifestOverride?: ReturnType<typeof getDeviceType>;
@@ -72,6 +73,7 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
   const [detailOpen, setDetailOpen] = useState(false);
   const { orgId, siteGroupId } = useCanvasContext();
   const device = useCanvasStore((state) => state.getDeviceByCanvasNodeId(id));
+  const { isFresh, latest, series } = useLiveTelemetry(device?.deviceKey ?? '');
   const isBroker = manifest.category === 'broker';
   const { data: sites = [] } = trpc.broker.list.useQuery({ orgId, siteGroupId }, { enabled: isBroker });
   const boundSite = isBroker ? sites.find((s) => s.canvasNodeId === id) : null;
@@ -87,7 +89,6 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
   const [serialOpen, setSerialOpen] = useState(false);
   const isGateway = manifest.category === 'gateway';
   const gatewayByCanvas = trpc.gateway.byCanvasNode.useQuery({ orgId, siteGroupId, canvasNodeId: id }, { enabled: isGateway });
-  const lastMessage = (data as NodeData & { lastMessage?: { topic: string; summary: string; ts: number; source: 'sim' | 'board' } }).lastMessage;
   const pinnedVersion = (data as NodeData & { deviceTypeVersion?: string }).deviceTypeVersion;
   const currentVersion = deviceTypeQuery.data?.version;
   const hasUpgrade = isVersionBehind(pinnedVersion, currentVersion);
@@ -119,9 +120,12 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
 
   return (
     <>
-      <div className={cn('relative min-w-[260px] rounded-lg border-2 bg-white pl-16 pr-16 py-3 shadow-sm cursor-pointer', isUnregistered && 'border-dashed', isRegistered && 'border-solid', selected && 'ring-2 ring-offset-1')} style={{ borderColor: manifest.visual.accentColor, minHeight: 24 + maxPortRows * 28 }} onClick={() => setDetailOpen(true)} onDoubleClick={() => setDetailOpen(true)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetailOpen(true)}>
+      <div className={cn('relative min-w-[260px] rounded-lg border-2 bg-white pl-16 pr-16 py-3 shadow-sm cursor-pointer', isUnregistered && 'border-dashed border-amber-500', isRegistered && 'border-solid', selected && 'ring-2 ring-offset-1')} style={{ borderColor: isUnregistered ? '#f59e0b' : manifest.visual.accentColor, minHeight: 24 + maxPortRows * 28 }} onClick={() => setDetailOpen(true)} onDoubleClick={() => setDetailOpen(true)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetailOpen(true)}>
+        {isUnregistered && (
+          <div className="pointer-events-none absolute inset-0 z-10 rounded-lg" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.10) 0, rgba(245,158,11,0.10) 10px, rgba(0,0,0,0.06) 10px, rgba(0,0,0,0.06) 20px)' }} aria-hidden />
+        )}
         <NodeResizer minWidth={220} minHeight={120} isVisible={selected || data?.adminPreview === true} />
-        <StatusDot status={data.status} msgPerSec={data.msgPerSec} />
+        <StatusDot isFresh={isFresh} />
         {/* Legacy compatibility: old edges reference 'default-in'/'default-out' handles. Render hidden ones so ReactFlow can still anchor them. */}
         <Handle id="default-in" type="target" position={Position.Left} style={{ opacity: 0, pointerEvents: 'none', top: '50%' }} />
         <Handle id="default-out" type="source" position={Position.Right} style={{ opacity: 0, pointerEvents: 'none', top: '50%' }} />
@@ -154,8 +158,8 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
             {device && (
               <>
                 {device.registrationState === 'UNREGISTERED' && (
-                  <div className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
-                    <span className="h-1.5 w-1.5 rounded-full bg-gray-400 animate-pulse" />
+                  <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.12) 0, rgba(245,158,11,0.12) 4px, transparent 4px, transparent 8px)' }} title="This board is not registered yet">
+                    <Icons.Construction className="h-3 w-3" />
                     <span>Unregistered</span>
                   </div>
                 )}
@@ -174,7 +178,10 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
                 {identity && <div className="mt-0.5 text-[10px] font-mono text-muted-foreground">{identity}</div>}
               </>
             )}
-            {lastMessage ? <div className="mt-1 text-[10px] text-muted-foreground" title={`${lastMessage.summary} (${lastMessage.topic})`}>last: {Math.max(0, Math.round((Date.now() - lastMessage.ts) / 1000))}s ago · {lastMessage.source}</div> : null}
+            {latest !== null && (
+              <div className="mt-0.5 font-mono text-[10px] text-muted-foreground" data-testid="latest-value">{latest.value}</div>
+            )}
+            {latest !== null ? <div className="mt-0.5 text-[10px] text-muted-foreground">last: {Math.max(0, Math.round((Date.now() - latest.ts) / 1000))}s ago</div> : null}
           </div>
         </div>
         {isBroker && boundSite && (
@@ -200,10 +207,10 @@ export default function DeviceNode({ id, data: rawData, selected }: NodeProps) {
           );
         })}
         <div className="mt-2 border-t border-border/50 pt-2">
-          <NodeSparkline canvasNodeId={id} />
+          <NodeSparkline series={series} />
         </div>
       </div>
-      <NodeDetailDialog open={detailOpen} onClose={() => setDetailOpen(false)} nodeId={id} manifest={manifest as any} data={data as NodeData} device={device} identity={identity} onEditConfig={() => { setDetailOpen(false); setConfigOpen(true); }} />
+      <NodeDetailDialog open={detailOpen} onClose={() => setDetailOpen(false)} nodeId={id} manifest={manifest as any} data={data as NodeData} device={device} identity={identity} onEditConfig={() => { setDetailOpen(false); setConfigOpen(true); }} orgId={orgId} siteGroupId={siteGroupId} deviceKey={device?.deviceKey} nodePosition={{ x: positionAbsoluteX ?? 0, y: positionAbsoluteY ?? 0 }} />
       <NodeConfigDialog open={configOpen} onClose={() => setConfigOpen(false)} nodeId={id} nodeType={nodeType} data={data as NodeData} />
       {gatewayByCanvas.data ? <ConnectSerialDialog open={serialOpen} onOpenChange={setSerialOpen} orgId={orgId} gatewayId={gatewayByCanvas.data.id} isSimulator={gatewayByCanvas.data.kind === 'simulator'} /> : null}
     </>

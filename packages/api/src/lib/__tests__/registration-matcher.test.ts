@@ -97,6 +97,12 @@ describe('proposeRegistrationMatch', () => {
     expect(out.confirmedMatches[0]?.resolvedDeviceTypeId).toBe('a-type');
     expect(warn).toBeDefined();
   });
+  it('MODULES_VM firmware resolves to daejak-vm device type (not unknownTypes)', () => {
+    __resetRegistryForTests();
+    registerDeviceType(m('daejak-vm', ['DAEJAK_VM', 'MODULES_VM']));
+    expect(proposeRegistrationMatch([], [c('x', 'MODULES_VM')]).unknownTypes).toHaveLength(0);
+    expect(proposeRegistrationMatch([], [c('x', 'DAEJAK_VM')]).unknownTypes).toHaveLength(0);
+  });
   for (let i = 11; i <= 20; i += 1) {
     it(`case ${i}: stable shape`, () => {
       __resetRegistryForTests();

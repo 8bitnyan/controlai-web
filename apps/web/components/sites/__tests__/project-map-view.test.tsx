@@ -15,8 +15,34 @@ import React from 'react';
 // ─── Mock next/navigation ──────────────────────────────────────────────────────
 
 const mockPush = vi.fn();
+const mockRefresh = vi.fn();
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: mockPush }),
+  useRouter: () => ({ push: mockPush, refresh: mockRefresh }),
+}));
+
+// ─── trpc mock ────────────────────────────────────────────────────────────────
+
+const mockSiteUpdateMutate = vi.fn();
+const mockSiteListInvalidate = vi.fn().mockResolvedValue(undefined);
+
+vi.mock('@/lib/trpc/client', () => ({
+  trpc: {
+    site: {
+      update: {
+        useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
+          mutate: mockSiteUpdateMutate,
+          isPending: false,
+        }),
+      },
+    },
+    useUtils: () => ({
+      site: {
+        list: {
+          invalidate: mockSiteListInvalidate,
+        },
+      },
+    }),
+  },
 }));
 
 // ─── Mock NaverMapsProvider + NaverMap ─────────────────────────────────────────
@@ -31,7 +57,13 @@ vi.mock('@/components/maps/naver-map', () => ({
     markers,
     className,
   }: {
-    markers?: Array<{ id: string; title?: string; onClick?: () => void }>;
+    markers?: Array<{
+      id: string;
+      title?: string;
+      onClick?: () => void;
+      draggable?: boolean;
+      onDragEnd?: (lat: number, lng: number) => void;
+    }>;
     className?: string;
   }) => (
     <div data-testid="naver-map" className={className}>
@@ -39,7 +71,9 @@ vi.mock('@/components/maps/naver-map', () => ({
         <button
           key={m.id}
           data-testid={`marker-${m.id}`}
+          data-draggable={String(m.draggable)}
           onClick={m.onClick}
+          onMouseUp={() => m.onDragEnd?.(10, 20)}
         >
           {m.title}
         </button>
@@ -175,5 +209,37 @@ describe('ProjectMapView', () => {
     );
     // Both sites should have floor-plan links
     expect(siteLinks.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('placed site markers are draggable', () => {
+    render(
+      <ProjectMapView
+        orgId="org-1"
+        projectId="proj-1"
+        sites={[placedSite]}
+      />,
+    );
+
+    expect(screen.getByTestId('marker-site-1')).toHaveAttribute('data-draggable', 'true');
+  });
+
+  it('calls site.update.mutate with correct args when a marker is dragged', () => {
+    render(
+      <ProjectMapView
+        orgId="org-1"
+        projectId="proj-1"
+        sites={[placedSite]}
+      />,
+    );
+
+    // Simulate drag-end via the onMouseUp handler wired in the mock
+    fireEvent.mouseUp(screen.getByTestId('marker-site-1'));
+
+    expect(mockSiteUpdateMutate).toHaveBeenCalledWith({
+      orgId: 'org-1',
+      siteGroupId: 'site-1',
+      latitude: 10,
+      longitude: 20,
+    });
   });
 });

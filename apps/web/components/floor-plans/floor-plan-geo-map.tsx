@@ -18,6 +18,7 @@ import { MapPin } from 'lucide-react';
 import { NaverMap, type MapMarker } from '@/components/maps/naver-map';
 import { trpc } from '@/lib/trpc/client';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 
 export interface FloorPlanGeoItem {
   id: string;
@@ -34,6 +35,8 @@ interface FloorPlanGeoMapProps {
   floorPlans: FloorPlanGeoItem[];
   /** The floor plan whose pin should be centred/highlighted. */
   focusedFloorPlanId: string | null;
+  /** Optional callback to open the site-location dialog from the empty state. */
+  onSetSiteLocation?: () => void;
   className?: string;
 }
 
@@ -67,6 +70,7 @@ export function FloorPlanGeoMap({
   siteCoordinate,
   floorPlans,
   focusedFloorPlanId,
+  onSetSiteLocation,
   className,
 }: FloorPlanGeoMapProps) {
   const utils = trpc.useUtils();
@@ -120,6 +124,12 @@ export function FloorPlanGeoMap({
         <p className="text-xs text-center px-4 leading-relaxed">
           Set the site location first to place floor plans on the map.
         </p>
+        {onSetSiteLocation && (
+          <Button size="sm" variant="secondary" onClick={onSetSiteLocation}>
+            <MapPin className="h-3.5 w-3.5 mr-1.5" aria-hidden />
+            Set site location
+          </Button>
+        )}
       </div>
     );
   }

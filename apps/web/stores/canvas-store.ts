@@ -17,6 +17,7 @@ import {
   getDeviceType,
 } from '@controlai-web/shared-types';
 import type { NodeData } from '@controlai-web/shared-types';
+import { parsePayloadTopology } from '../../../packages/api/src/lib/payload-topology';
 
 const MAX_HISTORY = 50;
 type ManifestCanvasNodeData = {
@@ -26,9 +27,6 @@ type ManifestCanvasNodeData = {
   label?: string;
   visual?: { iconRef?: string; accentColor?: string };
   config?: Record<string, unknown>;
-  status?: string;
-  msgPerSec?: number;
-  lastMessage?: { topic: string; summary: string; ts: number; source: 'sim' | 'board' } | null;
   __orphan?: boolean;
   [k: string]: unknown;
 };
@@ -49,7 +47,6 @@ export type DeviceRow = {
   siteId?: string | null;
   simulationDesired: boolean;
   config: Record<string, unknown>;
-  telemetry?: SignalValue[];
 };
 
 export type SignalValue = { ts: number; value: number };
@@ -61,7 +58,6 @@ interface CanvasState {
   future: HistoryEntry[];
   isDirty: boolean;
   lastSaved: Date | null;
-  sseStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
   nodeDevices: Map<string, DeviceRow>;
 
   // Graph mutations (push to history)
@@ -78,6 +74,10 @@ interface CanvasState {
     gatewayPosition: { x: number; y: number },
     idx: number,
   ) => string;
+  createNodesFromPayload: (
+    payload: unknown,
+    gatewayPosition: { x: number; y: number },
+  ) => { gatewayNodeId: string; childNodeIds: string[] };
 
   // Undo/redo
   undo: () => void;
@@ -89,13 +89,6 @@ interface CanvasState {
   markSaved: () => void;
   markDirty: () => void;
 
-  // Telemetry overlays — throttled, no history
-  updateNodeTelemetry: (nodeId: string, status: string, msgPerSec: number, value?: SignalValue) => void;
-  updateNodeLastMessage: (nodeId: string, msg: { topic: string; summary: string; ts: number; source: 'sim' | 'board' }) => void;
-
-  // SSE status
-  setSseStatus: (status: 'disconnected' | 'connecting' | 'connected' | 'error') => void;
-
   // Load from server
   loadConfig: (nodes: Node<CanvasNodeData>[], edges: Edge[]) => void;
 
@@ -106,11 +99,6 @@ interface CanvasState {
 
   // Device selectors
   getDeviceByCanvasNodeId: (canvasNodeId: string) => DeviceRow | undefined;
-  getDevicesBySimulationDesired: () => {
-    allDesired: boolean;
-    allNotDesired: boolean;
-    mixed: boolean;
-  };
 }
 
 function snapshot(state: { nodes: Node<CanvasNodeData>[]; edges: Edge[] }): HistoryEntry {
@@ -133,7 +121,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   future: [],
   isDirty: false,
   lastSaved: null,
-  sseStatus: 'disconnected',
   nodeDevices: new Map(),
   canUndo: false,
   canRedo: false,
@@ -346,6 +333,94 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return canvasNodeId;
   },
 
+  createNodesFromPayload: (payload, gatewayPosition) => {
+    const state = get();
+    const topology = parsePayloadTopology(payload);
+
+    // Build gateway node — orphan when the firmware type is not registered.
+    const gatewayNodeId = crypto.randomUUID();
+    const gatewayDeviceTypeId = topology.gateway.deviceTypeId;
+    const gatewayNode: Node<CanvasNodeData> = gatewayDeviceTypeId
+      ? (() => {
+          assertKnownDeviceType(gatewayDeviceTypeId);
+          const manifest = getDeviceType(gatewayDeviceTypeId)!;
+          const currentVersion = (manifest as { currentVersion?: string }).currentVersion;
+          return {
+            id: gatewayNodeId,
+            type: manifest.category,
+            position: gatewayPosition,
+            data: {
+              ...defaultNodeData(gatewayDeviceTypeId),
+              deviceTypeVersion: currentVersion,
+              label: topology.gateway.label,
+            },
+          };
+        })()
+      : {
+          id: gatewayNodeId,
+          type: 'orphan' as const,
+          position: gatewayPosition,
+          data: { label: topology.gateway.label, __orphan: true },
+        };
+
+    const newNodes: Node<CanvasNodeData>[] = [...state.nodes, gatewayNode];
+    const newEdges: Edge[] = [...state.edges];
+    const childNodeIds: string[] = [];
+
+    // Children with unknown deviceTypeId are silently skipped (matches the
+    // mqtt-bridge behavior of dropping unresolvable ids).
+    const knownChildren = topology.children.filter((child) => child.deviceTypeId !== null);
+    const childCount = knownChildren.length;
+
+    knownChildren.forEach((child, idx) => {
+        assertKnownDeviceType(child.deviceTypeId!);
+        const manifest = getDeviceType(child.deviceTypeId!)!;
+        const currentVersion = (manifest as { currentVersion?: string }).currentVersion;
+        const childNodeId = crypto.randomUUID();
+
+        // Sensors are data-flow sources: place them to the LEFT of the gateway,
+        // stacked vertically and centered around the gateway's y position.
+        newNodes.push({
+          id: childNodeId,
+          type: manifest.category,
+          position: {
+            x: gatewayPosition.x - 250,
+            y: gatewayPosition.y + (idx - (childCount - 1) / 2) * 80,
+          },
+          data: {
+            ...defaultNodeData(child.deviceTypeId!),
+            deviceTypeVersion: currentVersion,
+            label: child.label,
+            // Explicit RS-485 ownership so the server resolver doesn't
+            // mis-derive parentDeviceKey from edge direction.
+            rs485ParentCanvasNodeId: gatewayNodeId,
+          },
+        });
+
+        // Edge flows in data direction: sensor (source) → gateway (target).
+        newEdges.push({
+          id: `${childNodeId}-${gatewayNodeId}`,
+          source: childNodeId,
+          target: gatewayNodeId,
+          animated: false,
+        });
+
+        childNodeIds.push(childNodeId);
+      });
+
+    set({
+      past: pushHistory(state.past, snapshot(state)),
+      future: [],
+      nodes: newNodes,
+      edges: newEdges,
+      isDirty: true,
+      canUndo: true,
+      canRedo: false,
+    });
+
+    return { gatewayNodeId, childNodeIds };
+  },
+
   undo: () => {
     const { past, nodes, edges, future } = get();
     if (past.length === 0) return;
@@ -383,43 +458,6 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   markSaved: () => set({ isDirty: false, lastSaved: new Date() }),
   markDirty: () => set({ isDirty: true }),
 
-  updateNodeTelemetry: (nodeId, status, msgPerSec, value) => {
-    set((state) => ({
-      nodes: state.nodes.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              data: {
-                ...n.data,
-                ...(status ? { status } : {}),
-                ...(typeof msgPerSec === 'number' ? { msgPerSec } : {}),
-              } as NodeData,
-            }
-          : n,
-      ),
-      nodeDevices: (() => {
-        if (!value) return state.nodeDevices;
-        const existing = state.nodeDevices.get(nodeId);
-        if (!existing) return state.nodeDevices;
-        const nowTs = value.ts;
-        const nextTelemetry = [...(existing.telemetry ?? []), value]
-          .filter((entry) => nowTs - entry.ts <= 30_000)
-          .slice(-60);
-        const next = new Map(state.nodeDevices);
-        next.set(nodeId, { ...existing, telemetry: nextTelemetry });
-        return next;
-      })(),
-    }));
-  },
-
-  updateNodeLastMessage: (nodeId, msg) => {
-    set((state) => ({
-      nodes: state.nodes.map((n) => (n.id === nodeId ? { ...n, data: ({ ...n.data, lastMessage: msg } as unknown as NodeData) } : n)),
-    }));
-  },
-
-  setSseStatus: (sseStatus) => set({ sseStatus }),
-
   loadConfig: (nodes, edges) => {
     const hydratedNodes = nodes.map((node) => {
       const deviceTypeId = (node.data as { deviceTypeId?: string } | undefined)?.deviceTypeId;
@@ -456,16 +494,13 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       lastSaved: prevLastSaved,
       canUndo: false,
       canRedo: false,
-      // Clear previous site's device/simulation state; canvas.tsx repopulates
-      // via bulkSetNodeDevices after device.list refetches for the new site.
-      nodeDevices: new Map(),
     });
   },
 
   setNodeDevice: (canvasNodeId, device) => {
     set((state) => {
       const next = new Map(state.nodeDevices);
-      next.set(canvasNodeId, { ...device, telemetry: device.telemetry ?? [] });
+      next.set(canvasNodeId, device);
       return { nodeDevices: next };
     });
   },
@@ -481,24 +516,10 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   bulkSetNodeDevices: (devices) => {
     const next = new Map<string, DeviceRow>();
     for (const row of devices) {
-      next.set(row.canvasNodeId, { ...row.device, telemetry: row.device.telemetry ?? [] });
+      next.set(row.canvasNodeId, row.device);
     }
     set({ nodeDevices: next });
   },
 
   getDeviceByCanvasNodeId: (canvasNodeId) => get().nodeDevices.get(canvasNodeId),
-
-  getDevicesBySimulationDesired: () => {
-    const values = Array.from(get().nodeDevices.values());
-    if (values.length === 0) {
-      return { allDesired: false, allNotDesired: false, mixed: false };
-    }
-    const allDesired = values.every((device) => device.simulationDesired);
-    const allNotDesired = values.every((device) => !device.simulationDesired);
-    return {
-      allDesired,
-      allNotDesired,
-      mixed: !allDesired && !allNotDesired,
-    };
-  },
 }));

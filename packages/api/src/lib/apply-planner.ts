@@ -71,6 +71,46 @@ function makeOp(
  * Output: Plan { ops, planHash } — ordered as:
  *   createTenant → createSite → issueCert → updateIngest → updateTsdb
  */
+export interface DeviceDaemonBinding {
+  controlaiTenantId: string | null;
+  controlaiSiteId: string | null;
+}
+
+/**
+ * Resolves which daemon site corresponds to a broker canvas node.
+ *
+ * Priority:
+ *  1. Device binding: the bound Broker row's daemon fields (controlaiTenantId + controlaiSiteId).
+ *  2. Existing site row: the Site/Broker DB row matched by canvasNodeId.
+ *
+ * A DB Broker cuid is NEVER used as a daemon site id.
+ */
+function resolveMatchingDaemonSite(
+  brokerId: string,
+  matchingExistingSite: { controlaiTenantId: string | null; controlaiSiteId: string | null } | undefined,
+  daemonState: DaemonState,
+  deviceBindingsByCanvasNodeId: Map<string, DeviceDaemonBinding> | undefined,
+): DaemonSite | null {
+  const binding = deviceBindingsByCanvasNodeId?.get(brokerId);
+  if (binding?.controlaiTenantId && binding?.controlaiSiteId) {
+    return (
+      daemonState.sites.find(
+        (s) => s.tenantId === binding.controlaiTenantId && s.id === binding.controlaiSiteId,
+      ) ?? null
+    );
+  }
+  if (matchingExistingSite?.controlaiTenantId && matchingExistingSite?.controlaiSiteId) {
+    return (
+      daemonState.sites.find(
+        (s) =>
+          s.tenantId === matchingExistingSite.controlaiTenantId &&
+          s.id === matchingExistingSite.controlaiSiteId,
+      ) ?? null
+    );
+  }
+  return null;
+}
+
 export function synthesizePlan(
   nodes: GraphNode[],
   edges: GraphEdge[],
@@ -80,9 +120,8 @@ export function synthesizePlan(
     canvasNodeId: string | null;
     controlaiTenantId: string | null;
     controlaiSiteId: string | null;
-    deviceSiteId?: string | null;
   }> = [],
-  devicesByCanvasNodeId?: Map<string, { brokerId?: string | null; siteId?: string | null }>,
+  deviceBindingsByCanvasNodeId?: Map<string, DeviceDaemonBinding>,
 ): Plan {
   const ops: Op[] = [];
 
@@ -123,25 +162,12 @@ export function synthesizePlan(
     const throughput = data.throughput ?? 'low';
 
     const matchingExistingSite = existingSites.find((s) => s.canvasNodeId === broker.id);
-    const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(broker.id)?.brokerId ??
-      devicesByCanvasNodeId?.get(broker.id)?.siteId ??
-      matchingExistingSite?.deviceSiteId ??
-      null;
-    const matchingSite =
-      matchingExistingSite?.controlaiTenantId && preferredDeviceSiteId
-        ? daemonState.sites.find(
-            (s) =>
-              s.tenantId === matchingExistingSite.controlaiTenantId &&
-              s.id === preferredDeviceSiteId,
-          )
-        : matchingExistingSite?.controlaiTenantId && matchingExistingSite.controlaiSiteId
-        ? daemonState.sites.find(
-            (s) =>
-              s.tenantId === matchingExistingSite.controlaiTenantId &&
-              s.id === matchingExistingSite.controlaiSiteId,
-          )
-        : null;
+    const matchingSite = resolveMatchingDaemonSite(
+      broker.id,
+      matchingExistingSite,
+      daemonState,
+      deviceBindingsByCanvasNodeId,
+    );
 
     if (!matchingSite) {
       // Need to create tenant first (only once)
@@ -257,21 +283,12 @@ export function synthesizePlan(
     const brokerData = broker.data as { kind?: string };
     const kind = brokerData.kind ?? 'mosquitto';
     const boundExistingSite = existingSites.find((s) => s.canvasNodeId === broker.id);
-    const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(broker.id)?.brokerId ??
-      devicesByCanvasNodeId?.get(broker.id)?.siteId ??
-      boundExistingSite?.deviceSiteId ??
-      null;
-    const existingSite =
-      boundExistingSite?.controlaiTenantId && preferredDeviceSiteId
-        ? daemonState.sites.find(
-            (s) => s.tenantId === boundExistingSite.controlaiTenantId && s.id === preferredDeviceSiteId,
-          )
-        : boundExistingSite?.controlaiTenantId && boundExistingSite.controlaiSiteId
-          ? daemonState.sites.find(
-              (s) => s.tenantId === boundExistingSite.controlaiTenantId && s.id === boundExistingSite.controlaiSiteId,
-            )
-          : null;
+    const existingSite = resolveMatchingDaemonSite(
+      broker.id,
+      boundExistingSite,
+      daemonState,
+      deviceBindingsByCanvasNodeId,
+    );
     if (existingSite && (existingSite.broker?.kind ?? '').toLowerCase() !== kind.toLowerCase()) {
       ops.push(makeOp('setBrokerKind', `Set broker → ${kind.toUpperCase()}`, `/v1/tenants/${existingSite.tenantId}/sites/${existingSite.id}`, 'PATCH', { broker_kind: kind }, broker.id));
     }
@@ -291,25 +308,12 @@ export function synthesizePlan(
       const boundExistingSite = existingSites.find(
         (s) => s.canvasNodeId === connectedBroker.id,
       );
-      const preferredDeviceSiteId =
-        devicesByCanvasNodeId?.get(connectedBroker.id)?.brokerId ??
-        devicesByCanvasNodeId?.get(connectedBroker.id)?.siteId ??
-        boundExistingSite?.deviceSiteId ??
-        null;
-      const existingSite =
-        boundExistingSite?.controlaiTenantId && preferredDeviceSiteId
-          ? daemonState.sites.find(
-              (s) =>
-                s.tenantId === boundExistingSite.controlaiTenantId &&
-                s.id === preferredDeviceSiteId,
-            )
-          : boundExistingSite?.controlaiTenantId && boundExistingSite.controlaiSiteId
-            ? daemonState.sites.find(
-                (s) =>
-                  s.tenantId === boundExistingSite.controlaiTenantId &&
-                  s.id === boundExistingSite.controlaiSiteId,
-              )
-            : null;
+      const existingSite = resolveMatchingDaemonSite(
+        connectedBroker.id,
+        boundExistingSite,
+        daemonState,
+        deviceBindingsByCanvasNodeId,
+      );
       if (
         existingSite &&
         existingSite.ingest?.direction !== direction
@@ -336,21 +340,12 @@ export function synthesizePlan(
     const connectedBroker = brokerEdge ? brokerNodes.find((n) => n.id === brokerEdge.source) : null;
     if (!connectedBroker) continue;
     const boundExistingSite = existingSites.find((s) => s.canvasNodeId === connectedBroker.id);
-    const preferredDeviceSiteId =
-      devicesByCanvasNodeId?.get(connectedBroker.id)?.brokerId ??
-      devicesByCanvasNodeId?.get(connectedBroker.id)?.siteId ??
-      boundExistingSite?.deviceSiteId ??
-      null;
-    const existingSite =
-      boundExistingSite?.controlaiTenantId && preferredDeviceSiteId
-        ? daemonState.sites.find(
-            (s) => s.tenantId === boundExistingSite.controlaiTenantId && s.id === preferredDeviceSiteId,
-          )
-        : boundExistingSite?.controlaiTenantId && boundExistingSite.controlaiSiteId
-          ? daemonState.sites.find(
-              (s) => s.tenantId === boundExistingSite.controlaiTenantId && s.id === boundExistingSite.controlaiSiteId,
-            )
-          : null;
+    const existingSite = resolveMatchingDaemonSite(
+      connectedBroker.id,
+      boundExistingSite,
+      daemonState,
+      deviceBindingsByCanvasNodeId,
+    );
     if (existingSite && (existingSite.retentionPeriod ?? '') !== retention) {
       ops.push(makeOp('setRetentionDays', `Set retention → ${retention.replace('d', ' days')}`, `/v1/tenants/${existingSite.tenantId}/sites/${existingSite.id}`, 'PATCH', { retention_period: retention }, tsdb.id));
     }

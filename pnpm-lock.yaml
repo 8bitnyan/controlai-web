@@ -44,6 +44,9 @@ importers:
       '@controlai-web/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@controlai-web/shared-types':
+        specifier: workspace:*
+        version: link:../../packages/shared-types
       '@hono/node-server':
         specifier: ^2.0.3
         version: 2.0.3(hono@4.12.22)

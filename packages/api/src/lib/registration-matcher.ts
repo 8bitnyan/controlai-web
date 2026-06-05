@@ -8,7 +8,7 @@ type MatcherDevice = {
   portBindings: unknown;
 };
 
-function firmwareToDeviceTypeId(firmwareTypeCode: string): string | null {
+export function firmwareToDeviceTypeId(firmwareTypeCode: string): string | null {
   const candidates = listDeviceTypes({ category: 'sensor' })
     .filter((m) => m.firmwareTypeIds.includes(firmwareTypeCode))
     .map((m) => m.id)

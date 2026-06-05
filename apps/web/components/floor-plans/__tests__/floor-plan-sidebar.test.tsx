@@ -349,4 +349,63 @@ describe('FloorPlanSidebar', () => {
 
     expect(screen.getByText('No location set')).toBeInTheDocument();
   });
+
+  it('shows CTA banner and button when siteCoordinate is null and onSetSiteLocation provided', () => {
+    const onSetSiteLocation = vi.fn();
+    render(
+      <FloorPlanSidebar
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={null}
+        floorPlans={[unplacedFp]}
+        focusedFloorPlanId={null}
+        onFocus={vi.fn()}
+        onSetSiteLocation={onSetSiteLocation}
+      />,
+    );
+
+    expect(
+      screen.getByText(/Set this site's location to start placing floor plans on the map/i),
+    ).toBeInTheDocument();
+    const btn = screen.getByRole('button', { name: /Set site location/i });
+    expect(btn).toBeInTheDocument();
+    fireEvent.click(btn);
+    expect(onSetSiteLocation).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not show CTA banner when onSetSiteLocation is not provided', () => {
+    render(
+      <FloorPlanSidebar
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={null}
+        floorPlans={[unplacedFp]}
+        focusedFloorPlanId={null}
+        onFocus={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByText(/Set this site's location to start placing floor plans on the map/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('does not show CTA banner when siteCoordinate is already set', () => {
+    const onSetSiteLocation = vi.fn();
+    render(
+      <FloorPlanSidebar
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={SITE_COORD}
+        floorPlans={[unplacedFp]}
+        focusedFloorPlanId={null}
+        onFocus={vi.fn()}
+        onSetSiteLocation={onSetSiteLocation}
+      />,
+    );
+
+    expect(
+      screen.queryByText(/Set this site's location to start placing floor plans on the map/i),
+    ).not.toBeInTheDocument();
+  });
 });

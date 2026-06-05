@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect } from 'react';
+import React, { useEffect } from 'react';
 import { trpc } from '@/lib/trpc/client';
+import { isFresh, freshnessToColor } from '@/lib/live-telemetry/liveness';
 
 interface LastNMessagesProps {
   orgId: string;
@@ -35,6 +36,9 @@ export function LastNMessages({ orgId, siteId, n = 50 }: LastNMessagesProps) {
 
   const messages = data?.messages ?? [];
 
+  const latestMessageTs = messages.length > 0 ? new Date(messages[0]!.timestamp).getTime() : 0;
+  const isStreamFresh = latestMessageTs > 0 && isFresh(latestMessageTs);
+
   if (messages.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
@@ -48,7 +52,16 @@ export function LastNMessages({ orgId, siteId, n = 50 }: LastNMessagesProps) {
       <table className="w-full text-xs">
         <thead className="sticky top-0 bg-background">
           <tr className="border-b">
-            <th className="py-1 pr-3 text-left font-medium text-muted-foreground w-32">Time</th>
+            <th className="py-1 pr-3 text-left font-medium text-muted-foreground w-32">
+              <span className="flex items-center gap-1">
+                Time
+                <span
+                  data-testid="freshness-dot"
+                  className={`h-1.5 w-1.5 rounded-full ${freshnessToColor(isStreamFresh)}`}
+                  title={isStreamFresh ? 'Stream live' : 'Stream stale'}
+                />
+              </span>
+            </th>
             <th className="py-1 pr-3 text-left font-medium text-muted-foreground w-36">Topic</th>
             <th className="py-1 text-left font-medium text-muted-foreground">Payload</th>
           </tr>

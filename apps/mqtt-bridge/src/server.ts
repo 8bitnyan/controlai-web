@@ -45,15 +45,32 @@ app.get('/sites/:siteId/stream', async (c) => {
     return c.text('Forbidden', 403);
   }
 
-  const poolId = await getPoolId(siteId, prisma);
-  if (!poolId) {
+  // Resolve all pool-root broker ids for this SiteGroup.
+  // The :siteId param is always a SiteGroup id (Prisma model Site); Broker.siteId
+  // is the FK to SiteGroup (mapped column: siteGroupId).
+  const brokers = await prisma.broker.findMany({
+    where: { siteId },
+    select: { id: true },
+  });
+
+  const poolIdSet = new Set<string>();
+  for (const broker of brokers) {
+    const pid = await getPoolId(broker.id, prisma);
+    if (pid) poolIdSet.add(pid);
+  }
+
+  if (poolIdSet.size === 0) {
     return c.text('Broker pool not found', 404);
   }
 
-  // Ensure MQTT client for this site
-  const brokerConfig = await getBrokerConfig(siteId);
-  if (brokerConfig) {
-    await ensureSiteClient(siteId, brokerConfig);
+  const poolIds = [...poolIdSet];
+
+  // Ensure MQTT clients are active for each resolved pool
+  for (const pid of poolIds) {
+    const brokerConfig = await getBrokerConfig(pid);
+    if (brokerConfig) {
+      await ensureSiteClient(pid, brokerConfig);
+    }
   }
 
   // Last-Event-ID for replay
@@ -68,34 +85,38 @@ app.get('/sites/:siteId/stream', async (c) => {
         controller.enqueue(encoder.encode(data));
       }
 
-      // Replay from Redis if Last-Event-ID provided
-      if (lastEventId && brokerConfig) {
-        // Replay on first topic '#'
-        readMessagesAfter(poolId, '#', lastEventId, 100)
-          .then((msgs) => {
-            for (const msg of msgs) {
-              send(`id: ${msg.id}\ndata: ${msg.payload}\n\n`);
-            }
-          })
-          .catch(() => {});
+      // Replay from Redis per pool if Last-Event-ID provided
+      if (lastEventId) {
+        for (const pid of poolIds) {
+          readMessagesAfter(pid, '#', lastEventId, 100)
+            .then((msgs) => {
+              for (const msg of msgs) {
+                send(`id: ${msg.id}\ndata: ${msg.payload}\n\n`);
+              }
+            })
+            .catch(() => {});
+        }
       }
 
       const handler: SseMessageHandler = (message: string) => {
         if (message.startsWith('retry:')) {
           send(`${message}\n`);
         } else {
-          // Generate a simple monotonic ID for SSE event
           const eventId = Date.now().toString();
           send(`id: ${eventId}\ndata: ${message}\n\n`);
         }
       };
 
-      sseFanout.subscribe(poolId, handler);
+      for (const pid of poolIds) {
+        sseFanout.subscribe(pid, handler);
+      }
 
       // Cleanup on disconnect
       c.req.raw.signal?.addEventListener('abort', () => {
-        sseFanout.unsubscribe(poolId, handler);
-        void onSseClientDisconnected(siteId);
+        for (const pid of poolIds) {
+          sseFanout.unsubscribe(pid, handler);
+          void onSseClientDisconnected(pid);
+        }
         controller.close();
       });
     },

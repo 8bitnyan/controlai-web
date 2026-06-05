@@ -5,6 +5,7 @@ export type ResolvedBroker = {
   endpoint: string | null;
   mqttCert: string | null;
   mqttKey: string | null;
+  mqttCa: string | null;
   controlaiTenantId: string | null;
   controlaiSiteId: string | null;
   tlsServername: string | null;

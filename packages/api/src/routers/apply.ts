@@ -10,6 +10,8 @@ import { getDeviceType, INFRA_CATEGORIES, isInfraDeviceType } from '@controlai-w
 import { encryptToken } from '../lib/crypto';
 import type { Prisma } from '@controlai-web/db';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
+import { buildTlsServername } from '../lib/tenant-id';
+import { fetchDaemonSiteStatus } from '../lib/daemon-site-status';
 
 type ApplyGraphNode = { id: string; type: string; data: Record<string, unknown> };
 type ApplyGraphEdge = { id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string };
@@ -233,8 +235,25 @@ export const applyRouter = router({
         where: { siteId },
         select: { canvasNodeId: true, brokerId: true },
       });
-      const devicesByCanvasNodeId = new Map(
-        devices.map((device) => [device.canvasNodeId, { siteId: device.brokerId }]),
+      const brokerIds = [...new Set(devices.map((d) => d.brokerId).filter((id): id is string => id !== null))];
+      const boundBrokers = await ctx.prisma.broker.findMany({
+        where: { id: { in: brokerIds } },
+        select: { id: true, controlaiTenantId: true, controlaiSiteId: true },
+      });
+      const brokerBindingById = new Map(boundBrokers.map((b) => [b.id, b]));
+      const deviceBindingsByCanvasNodeId = new Map(
+        devices
+          .filter((d) => d.canvasNodeId !== null && d.brokerId !== null)
+          .map((d) => {
+            const bound = brokerBindingById.get(d.brokerId!);
+            return [
+              d.canvasNodeId!,
+              {
+                controlaiTenantId: bound?.controlaiTenantId ?? null,
+                controlaiSiteId: bound?.controlaiSiteId ?? null,
+              },
+            ] as const;
+          }),
       );
 
       const plan = synthesizePlan(
@@ -243,7 +262,7 @@ export const applyRouter = router({
         daemonState,
         site?.controlaiTenantId ?? null,
         existingSites,
-        devicesByCanvasNodeId,
+        deviceBindingsByCanvasNodeId,
       );
 
       cachePlan(plan);
@@ -322,8 +341,25 @@ export const applyRouter = router({
         where: { siteId },
         select: { canvasNodeId: true, brokerId: true },
       });
-      const devicesByCanvasNodeId = new Map(
-        devices.map((device) => [device.canvasNodeId, { siteId: device.brokerId }]),
+      const brokerIds = [...new Set(devices.map((d) => d.brokerId).filter((id): id is string => id !== null))];
+      const boundBrokers = await ctx.prisma.broker.findMany({
+        where: { id: { in: brokerIds } },
+        select: { id: true, controlaiTenantId: true, controlaiSiteId: true },
+      });
+      const brokerBindingById = new Map(boundBrokers.map((b) => [b.id, b]));
+      const deviceBindingsByCanvasNodeId = new Map(
+        devices
+          .filter((d) => d.canvasNodeId !== null && d.brokerId !== null)
+          .map((d) => {
+            const bound = brokerBindingById.get(d.brokerId!);
+            return [
+              d.canvasNodeId!,
+              {
+                controlaiTenantId: bound?.controlaiTenantId ?? null,
+                controlaiSiteId: bound?.controlaiSiteId ?? null,
+              },
+            ] as const;
+          }),
       );
       const recomputedPlan = synthesizePlan(
         nodes,
@@ -331,7 +367,7 @@ export const applyRouter = router({
         daemonState,
         site?.controlaiTenantId ?? null,
         existingSites,
-        devicesByCanvasNodeId,
+        deviceBindingsByCanvasNodeId,
       );
 
       if (recomputedPlan.planHash !== plan.planHash) {
@@ -512,6 +548,28 @@ export const applyRouter = router({
             });
             continue;
           }
+
+          // Guard: verify the newly-created site is active before we bind the
+          // Broker row to it.  A non-active site means its broker listener is
+          // gone — connecting a cert from that site's CA will always produce
+          // TLS alert 48 (unknown_ca).
+          const createSiteStatus = await fetchDaemonSiteStatus(instance, daemonTenantId, daemonSiteId);
+          if (createSiteStatus !== 'active') {
+            const createSiteErr = `createSite produced a non-active daemon site (status=${createSiteStatus}): tenant=${daemonTenantId}, site=${daemonSiteId}`;
+            console.warn(`[apply.commit] ${createSiteErr}`);
+            opResults[opResults.length - 1] = {
+              ...result,
+              status: 'failed',
+              errorDetail: createSiteErr,
+            };
+            success = false;
+            failedAt = i;
+            for (let j = i + 1; j < plan.ops.length; j++) {
+              opResults.push({ opId: plan.ops[j]!.id, type: plan.ops[j]!.type, status: 'pending' });
+            }
+            break;
+          }
+
           const canvasNodeId = op.nodeId;
           let brokerIdForBinding: string | null = null;
           try {
@@ -567,7 +625,7 @@ export const applyRouter = router({
                   siteId,
                   canvasNodeId: canvasNodeId ?? null,
                 },
-              data: { tlsServername: `${daemonSiteId}.${daemonTenantId}.${domain}` },
+              data: { tlsServername: buildTlsServername(daemonSiteId, daemonTenantId, domain) },
             });
           } else {
             console.warn(`[apply.commit] tenant domain empty; skipping site tlsServername stamp (tenant=${daemonTenantId})`);
@@ -598,11 +656,30 @@ export const applyRouter = router({
           const cert = typeof body.cert_pem === 'string' ? body.cert_pem : typeof body.clientCertPem === 'string' ? body.clientCertPem : null;
           const key = typeof body.key_pem === 'string' ? body.key_pem : typeof body.clientKeyPem === 'string' ? body.clientKeyPem : null;
           const ca = typeof body.ca_pem === 'string' ? body.ca_pem : typeof body.rootCaPem === 'string' ? body.rootCaPem : null;
-          if (cert && key) {
-             await ctx.prisma.broker.updateMany({
-               where: { siteId, controlaiTenantId: daemonTenantId, controlaiSiteId: daemonSiteId },
-                data: { mqttCert: encryptToken(cert), mqttKey: encryptToken(key) },
+          if (cert && key && ca) {
+            // Guard: only bind to an active site to prevent storing credentials
+            // for a site whose CA the broker no longer trusts.
+            const issueCertSiteStatus = await fetchDaemonSiteStatus(instance, daemonTenantId, daemonSiteId);
+            if (issueCertSiteStatus !== 'active') {
+              console.warn('[apply.commit] issueCert: daemon site is not active; skipping credential persist', {
+                siteStatus: issueCertSiteStatus,
+                tenantId: daemonTenantId,
+                siteId: daemonSiteId,
               });
+            } else {
+              // Persist cert + key + CA atomically — never write a partial identity.
+              await ctx.prisma.broker.updateMany({
+                where: { siteId, controlaiTenantId: daemonTenantId, controlaiSiteId: daemonSiteId },
+                data: { mqttCert: encryptToken(cert), mqttKey: encryptToken(key), mqttCa: encryptToken(ca) },
+              });
+            }
+          } else if (cert && key) {
+            // ca_pem absent — the daemon mint is incomplete.  Writing cert+key
+            // without the CA would leave the broker unable to validate TLS.
+            console.warn('[apply.commit] issueCert response missing ca_pem; skipping broker credential persist to avoid partial identity', {
+              tenantId: daemonTenantId,
+              siteId: daemonSiteId,
+            });
           }
           if (!cert || !key) {
             // No cert material to provision gateways with; skip auto-create.
@@ -627,7 +704,7 @@ export const applyRouter = router({
             const brokerNodeId = relatedEdge.source === gatewayNode.id ? relatedEdge.target : relatedEdge.source;
             const boundSite = siteByCanvasNode.get(brokerNodeId);
             if (!boundSite?.controlaiSiteId || !boundSite.controlaiTenantId) continue;
-            const endpointHost = boundSite.tlsServername ?? `${boundSite.controlaiSiteId}.${boundSite.controlaiTenantId}.${domain}`;
+            const endpointHost = boundSite.tlsServername ?? buildTlsServername(boundSite.controlaiSiteId, boundSite.controlaiTenantId, domain);
             const gatewayDeviceRow = await ctx.prisma.device.findFirst({
                where: { siteId, canvasNodeId: gatewayNode.id },
               select: { deviceKey: true },
@@ -682,7 +759,7 @@ export const applyRouter = router({
           if (allGatewayNodes.length > 0) {
              const sites = await ctx.prisma.broker.findMany({
                where: { siteId },
-              select: { id: true, canvasNodeId: true, controlaiTenantId: true, controlaiSiteId: true, tlsServername: true, mqttCert: true, mqttKey: true },
+              select: { id: true, canvasNodeId: true, controlaiTenantId: true, controlaiSiteId: true, tlsServername: true, mqttCert: true, mqttKey: true, mqttCa: true },
             });
             const siteByCanvas = new Map(sites.map((s) => [s.canvasNodeId, s]));
             const daemonHost = new URL(instance.baseURL).hostname;
@@ -707,25 +784,39 @@ export const applyRouter = router({
               let keyPemEnc = boundSite.mqttKey;
               let caPemRaw: string | null = null;
               if (!certPemEnc || !keyPemEnc) {
+                // Guard: verify the site is still active before minting.
+                const lazyMintSiteStatus = await fetchDaemonSiteStatus(
+                  instance,
+                  boundSite.controlaiTenantId,
+                  boundSite.controlaiSiteId,
+                );
+                if (lazyMintSiteStatus !== 'active') {
+                  console.warn('[apply.commit] lazy mint skipped — site is not active', {
+                    siteStatus: lazyMintSiteStatus,
+                    siteId: boundSite.id,
+                    controlaiSiteId: boundSite.controlaiSiteId,
+                    tenantId: boundSite.controlaiTenantId,
+                  });
+                  continue;
+                }
                 try {
                   const mint = await callDaemon<{ cert_pem?: string; key_pem?: string; ca_pem?: string }>(
                     instance,
                     `/v1/tenants/${boundSite.controlaiTenantId}/sites/${boundSite.controlaiSiteId}/pki/certs`,
                     { method: 'POST', body: JSON.stringify({ gateway: 'mqtt-bridge' }) },
                   );
-                  if (mint.cert_pem && mint.key_pem) {
+                  if (mint.cert_pem && mint.key_pem && mint.ca_pem) {
+                    // Persist cert + key + CA atomically — never write a partial identity.
                     certPemEnc = encryptToken(mint.cert_pem);
                     keyPemEnc = encryptToken(mint.key_pem);
-                    // Do NOT silently fall back to cert_pem as the CA — it produces
-                    // a Gateway row where rootCaPem == clientCertPem, which makes
-                    // embedded TLS clients (board firmware) fail server-cert verify.
-                    if (!mint.ca_pem) {
-                      console.warn('[apply.commit] daemon mint missing ca_pem; gateway will be unable to verify server cert', { siteId: boundSite.id });
-                    }
-                    caPemRaw = mint.ca_pem ?? '';
-                     await ctx.prisma.broker.update({
+                    caPemRaw = mint.ca_pem;
+                    await ctx.prisma.broker.update({
                       where: { id: boundSite.id },
-                      data: { mqttCert: certPemEnc, mqttKey: keyPemEnc },
+                      data: { mqttCert: certPemEnc, mqttKey: keyPemEnc, mqttCa: encryptToken(mint.ca_pem) },
+                    });
+                  } else if (mint.cert_pem && mint.key_pem) {
+                    console.warn('[apply.commit] lazy mint missing ca_pem; skipping broker credential persist to avoid partial identity', {
+                      siteId: boundSite.id,
                     });
                   }
                 } catch (mintErr) {
@@ -734,13 +825,23 @@ export const applyRouter = router({
                 }
               }
               if (!certPemEnc || !keyPemEnc) continue;
-              const endpointHost = boundSite.tlsServername ?? `${boundSite.controlaiSiteId}.${boundSite.controlaiTenantId}.${daemonHost}`;
+              const endpointHost = boundSite.tlsServername ?? buildTlsServername(boundSite.controlaiSiteId, boundSite.controlaiTenantId, daemonHost);
               // Link Gateway → gateway Device so the simulator's
               // reconcileSiteGroup (which looks up Gateway by deviceKey) can find it.
               const gatewayDevice = await ctx.prisma.device.findFirst({
                  where: { siteId, canvasNodeId: gwNode.id },
                 select: { deviceKey: true },
               });
+              // CA resolution: prefer the just-minted CA, fall back to the
+              // broker's persisted CA.  Never fall back to the client cert.
+              const resolvedCaPemEnc = caPemRaw ? encryptToken(caPemRaw) : (boundSite.mqttCa ?? null);
+              if (!resolvedCaPemEnc) {
+                console.warn('[apply.commit] no CA available for gateway; skipping auto-create', {
+                  canvasNodeId: gwNode.id,
+                  siteId: boundSite.id,
+                });
+                continue;
+              }
               const gatewayData = {
                 label: inferGatewayLabel(gwNode),
                 kind: 'simulator',
@@ -748,7 +849,7 @@ export const applyRouter = router({
                 endpointURL: `mqtts://${endpointHost}:8883`,
                 groupId: boundSite.controlaiTenantId,
                 clientId: `gw-${gwNode.id.slice(0, 8)}`,
-                rootCaPemEnc: caPemRaw ? encryptToken(caPemRaw) : certPemEnc,
+                rootCaPemEnc: resolvedCaPemEnc,
                 clientCertPemEnc: certPemEnc,
                 clientKeyPemEnc: keyPemEnc,
                 sensors: [],

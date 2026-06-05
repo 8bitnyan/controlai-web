@@ -27,6 +27,32 @@ const broker: DeviceType = {
   ports: [{ id: 'mqtt-1', direction: 'bidir', portType: 'mqtt-topic', maxCount: 10, provides: ['mqtt-stream'], accepts: ['mqtt-stream'] }],
   visual: { iconRef: 'radio-tower', accentColor: '#f59e0b' }, datasheet: { certifications: [] }, registrationHints: { expectedChildTypeIds: [] }, constraints: { minIntervalMs: 100 },
 };
+const gatewayWithMqttPub: DeviceType = {
+  ...gateway,
+  id: 'gateway-with-mqtt-pub',
+  ports: [
+    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 2, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'mqtt-pub', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
+  ],
+};
+const daejakMainV1: DeviceType = {
+  ...gateway,
+  id: 'daejak-main-v1',
+  ports: [
+    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'mqtt-out', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
+  ],
+};
+const genericMainGateway: DeviceType = {
+  ...gateway,
+  id: 'core-generic-main-gateway',
+  ports: [
+    { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'rs485-2', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+    { id: 'mqtt-listen', direction: 'in', portType: 'mqtt-topic', maxCount: 1, provides: [], accepts: ['mqtt-stream'] },
+    { id: 'mqtt-out', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
+  ],
+};
 
 describe('validateConnection', () => {
   beforeEach(() => {
@@ -34,6 +60,9 @@ describe('validateConnection', () => {
     registerDeviceType(sensorJson);
     registerDeviceType(sensorAnalog);
     registerDeviceType(gateway);
+    registerDeviceType(gatewayWithMqttPub);
+    registerDeviceType(daejakMainV1);
+    registerDeviceType(genericMainGateway);
     registerDeviceType(broker);
   });
 
@@ -96,4 +125,50 @@ describe('validateConnection', () => {
     if (!result.ok) expect(result.reason.length).toBeGreaterThan(0);
   });
   it('sourcePortId missing does not block if category/protocol passes', () => expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true));
+
+  describe('gateway with mqtt-pub port', () => {
+    it('gateway→broker succeeds via mqtt-pub provides mqtt-stream', () => {
+      expect(validateConnection({ sourceId: gatewayWithMqttPub.id, sourcePortId: 'mqtt-pub', sourceCurrentChildren: 0, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 })).toEqual({ ok: true });
+    });
+    it('gateway→broker succeeds without explicit port ids (auto-resolve)', () => {
+      expect(validateConnection({ sourceId: gatewayWithMqttPub.id, sourceCurrentChildren: 0, targetId: broker.id, targetCurrentParents: 0 }).ok).toBe(true);
+    });
+    it('gateway→broker fails when mqtt-pub capacity exceeded (maxCount:1)', () => {
+      const result = validateConnection({ sourceId: gatewayWithMqttPub.id, sourcePortId: 'mqtt-pub', sourceCurrentChildren: 1, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('CAPACITY_EXCEEDED');
+    });
+    it('sensor→gateway still ok (regression)', () => {
+      expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gatewayWithMqttPub.id, targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
+    });
+  });
+
+  describe('daejak-main-v1 mqtt-out port (DB-aligned)', () => {
+    it('daejak-main-v1 → broker succeeds via mqtt-out provides mqtt-stream', () => {
+      expect(validateConnection({ sourceId: 'daejak-main-v1', sourcePortId: 'mqtt-out', sourceCurrentChildren: 0, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 })).toEqual({ ok: true });
+    });
+    it('daejak-main-v1 → broker succeeds without explicit port ids (auto-resolve)', () => {
+      expect(validateConnection({ sourceId: 'daejak-main-v1', sourceCurrentChildren: 0, targetId: broker.id, targetCurrentParents: 0 }).ok).toBe(true);
+    });
+    it('daejak-main-v1 → broker fails when mqtt-out capacity exceeded', () => {
+      const result = validateConnection({ sourceId: 'daejak-main-v1', sourcePortId: 'mqtt-out', sourceCurrentChildren: 1, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.code).toBe('CAPACITY_EXCEEDED');
+    });
+    it('sensor → daejak-main-v1 rs485-1 still ok (regression)', () => {
+      expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: 'daejak-main-v1', targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
+    });
+  });
+
+  describe('core-generic-main-gateway mqtt-out port', () => {
+    it('generic-main-gateway → broker succeeds via mqtt-out provides mqtt-stream', () => {
+      expect(validateConnection({ sourceId: 'core-generic-main-gateway', sourcePortId: 'mqtt-out', sourceCurrentChildren: 0, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 })).toEqual({ ok: true });
+    });
+    it('generic-main-gateway → broker succeeds without explicit port ids (auto-resolve)', () => {
+      expect(validateConnection({ sourceId: 'core-generic-main-gateway', sourceCurrentChildren: 0, targetId: broker.id, targetCurrentParents: 0 }).ok).toBe(true);
+    });
+    it('sensor → generic-main-gateway rs485-1 still ok (regression)', () => {
+      expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: 'core-generic-main-gateway', targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
+    });
+  });
 });

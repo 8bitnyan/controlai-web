@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const cases = [
   { id: 'daejak-main-v1', category: 'gateway', firmwareTypeIds: ['DAEJAK_MAIN_V1'], modulePath: '../../manifests/daejak/daejak-main-v1' },
-  { id: 'daejak-vm', category: 'sensor', firmwareTypeIds: ['DAEJAK_VM'], modulePath: '../../manifests/daejak/daejak-vm' },
+  { id: 'daejak-vm', category: 'sensor', firmwareTypeIds: ['DAEJAK_VM', 'MODULES_VM'], modulePath: '../../manifests/daejak/daejak-vm' },
 ] as const;
 
 describe('daejak manifests', () => {

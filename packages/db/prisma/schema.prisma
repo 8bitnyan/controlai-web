@@ -257,6 +257,7 @@ model Broker {
   controlaiSiteId   String? // null until Apply provisions the daemon site
   mqttCert          String? // PEM client cert issued by Apply issueCert op
   mqttKey           String? // PEM private key (stored encrypted in practice)
+  mqttCa            String? // PEM issuing CA (stored encrypted in practice)
   tlsServername     String?
   driverId          String? @default("mqtt-driver") // broker-driver registry id
   driverConfig      Json? // driver-specific config validated by the driver's configSchema

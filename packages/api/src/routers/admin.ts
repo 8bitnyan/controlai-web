@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { router, ownerAdminProcedure } from '../trpc';
 import { callDaemon } from '../lib/daemon-client';
+import { canonicalizeDaemonTenantId } from '../lib/tenant-id';
 
-type UnclaimedSiteRow = {
+export type UnclaimedSiteRow = {
   realUuid: string;
   lastSeenAt: string | null;
   lastSignalPreview: string | null;
@@ -18,11 +19,13 @@ type DaemonUnclaimedSite = {
   last_signal_preview?: string | null;
 };
 
-async function listUnclaimedBoards(instance: { baseURL: string; bearerTokenEnc: string }): Promise<UnclaimedSiteRow[]> {
+export async function listUnclaimedBoards(instance: { baseURL: string; bearerTokenEnc: string }): Promise<UnclaimedSiteRow[]> {
   try {
+    // Both the bare and tnt_-prefixed forms are accepted by the daemon, but we
+    // standardize on the canonical prefixed form (see canonicalizeDaemonTenantId).
     const rows = await callDaemon<DaemonUnclaimedSite[]>(
       instance,
-      '/v1/tenants/factory-qa-unclaimed/sites',
+      `/v1/tenants/${canonicalizeDaemonTenantId('factory-qa-unclaimed')}/sites`,
     );
 
     return (rows ?? [])

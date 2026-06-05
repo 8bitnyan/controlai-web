@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import ReactECharts from 'echarts-for-react';
 import { trpc } from '@/lib/trpc/client';
 import type { TelemetryMessage } from '@controlai-web/shared-types';
+import { isFresh, freshnessToColor } from '@/lib/live-telemetry/liveness';
 
 interface MsgRateChartProps {
   orgId: string;
@@ -17,6 +18,9 @@ const MAX_POINTS = 120; // 2 min at 1Hz
 
 export function MsgRateChart({ orgId, siteId, latestMessage }: MsgRateChartProps) {
   const [timeWindow, setTimeWindow] = useState<TimeWindow>('1h');
+
+  const latestMessageTs = latestMessage ? new Date(latestMessage.timestamp).getTime() : 0;
+  const isStreamFresh = latestMessageTs > 0 && isFresh(latestMessageTs);
   const seriesDataRef = useRef<Record<string, Array<[number, number]>>>({});
   const [, forceUpdate] = useState(0);
 
@@ -88,21 +92,28 @@ export function MsgRateChart({ orgId, siteId, latestMessage }: MsgRateChartProps
 
   return (
     <div className="flex h-full flex-col gap-2">
-      {/* Time window selector */}
-      <div className="flex gap-1">
-        {(['1h', '6h', '24h', '7d'] as TimeWindow[]).map((w) => (
-          <button
-            key={w}
-            onClick={() => setTimeWindow(w)}
-            className={`rounded px-2 py-0.5 text-xs font-medium ${
-              timeWindow === w
-                ? 'bg-primary text-primary-foreground'
-                : 'bg-muted text-muted-foreground hover:bg-muted/80'
-            }`}
-          >
-            {w}
-          </button>
-        ))}
+      {/* Header: time window selector + stream freshness indicator */}
+      <div className="flex items-center gap-2">
+        <div className="flex gap-1">
+          {(['1h', '6h', '24h', '7d'] as TimeWindow[]).map((w) => (
+            <button
+              key={w}
+              onClick={() => setTimeWindow(w)}
+              className={`rounded px-2 py-0.5 text-xs font-medium ${
+                timeWindow === w
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted text-muted-foreground hover:bg-muted/80'
+              }`}
+            >
+              {w}
+            </button>
+          ))}
+        </div>
+        <span
+          data-testid="freshness-dot"
+          className={`ml-auto h-2 w-2 rounded-full ${freshnessToColor(isStreamFresh)}`}
+          title={isStreamFresh ? 'Stream live' : 'Stream stale'}
+        />
       </div>
       <div className="flex-1">
         <ReactECharts

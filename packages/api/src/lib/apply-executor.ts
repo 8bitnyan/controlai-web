@@ -111,6 +111,97 @@ export async function executeOp(
         } catch {
           // ignore parse errors
         }
+
+        // For createSite: check whether the colliding site is active.
+        // - active   → idempotent success (reuse it)
+        // - non-active (orphaned / unknown) → fail-fast with a clear remediation message;
+        //   daemon orphaned-site DELETE is a no-op so delete+recreate cannot work
+        // - GET 404 (stale 409) → recreate once; the site truly doesn't exist
+        if (op.type === 'createSite' && controlaiSiteId) {
+          const sitePath = `${path}/${controlaiSiteId}`;
+          let getSiteData: Record<string, unknown> | undefined;
+          let get404 = false;
+
+          try {
+            getSiteData = await callDaemon<Record<string, unknown>>(instance, sitePath, { method: 'GET' });
+          } catch (getErr) {
+            if (getErr instanceof DaemonError && getErr.statusCode === 404) {
+              get404 = true;
+            } else {
+              const msg = getErr instanceof Error ? getErr.message : String(getErr);
+              return {
+                result: {
+                  opId: op.id,
+                  type: op.type,
+                  status: 'failed',
+                  errorDetail: `createSite 409: GET site failed: ${msg}`.slice(0, 2048),
+                },
+              };
+            }
+          }
+
+          // Stale 409: site doesn't actually exist → recreate once (no DELETE needed)
+          if (get404) {
+            try {
+              const recreated = await callDaemon<Record<string, unknown>>(instance, path, {
+                method: 'POST',
+                body: JSON.stringify(op.body),
+              });
+              const newId = (recreated?.id ?? recreated?.ID) as string | undefined;
+              if (typeof newId === 'string') controlaiSiteId = newId;
+              return {
+                result: {
+                  opId: op.id,
+                  type: op.type,
+                  status: 'success',
+                  daemonResponseBody: clampDaemonBody(recreated),
+                },
+                tenantId: tenantId ?? undefined,
+                siteId: controlaiSiteId,
+              };
+            } catch (recreateErr) {
+              const msg = recreateErr instanceof Error ? recreateErr.message : String(recreateErr);
+              return {
+                result: {
+                  opId: op.id,
+                  type: op.type,
+                  status: 'failed',
+                  errorDetail: `createSite 409 stale: recreate POST failed: ${msg}`.slice(0, 2048),
+                },
+              };
+            }
+          }
+
+          const rawStatus = getSiteData?.Status ?? getSiteData?.status;
+          const existingStatus = typeof rawStatus === 'string' ? rawStatus.toLowerCase() : undefined;
+
+          if (existingStatus === 'active') {
+            // Healthy idempotent collision — reuse as-is.
+            return {
+              result: {
+                opId: op.id,
+                type: op.type,
+                status: 'success',
+                daemonResponseBody: clampDaemonBody(getSiteData),
+              },
+              tenantId: tenantId ?? undefined,
+              siteId: controlaiSiteId,
+            };
+          }
+
+          // Non-active site: fail-fast. Daemon DELETE is a no-op on orphaned sites
+          // so attempting delete+recreate only produces a second 409. The operator
+          // must remediate the daemon-side binding directly.
+          return {
+            result: {
+              opId: op.id,
+              type: op.type,
+              status: 'failed',
+              errorDetail: `createSite collided with a non-active daemon site ${controlaiSiteId} (status=${existingStatus ?? 'unknown'}); this binding must be remediated (the orphaned daemon site cannot be reused). See admin remediation.`,
+            },
+          };
+        }
+
         return {
           result: {
             opId: op.id,
