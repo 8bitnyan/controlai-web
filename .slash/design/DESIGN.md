@@ -26,3 +26,4 @@ For page-specific deviations and feature designs, see:
 - [Broker Creation Modal](./broker-creation-modal.md)
 - [Sidebar Nav: All Sites](./sidebar-nav-all-sites.md)
 - [Korean Typography](./korean-typography.md)
+- [Plans & Buildings Hierarchy](./plans-buildings-hierarchy.md)
