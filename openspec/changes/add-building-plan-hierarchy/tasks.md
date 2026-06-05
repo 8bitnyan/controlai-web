@@ -12,7 +12,7 @@
 ## 2. Shared types (`packages/shared-types`)
 
 - [ ] 2.1 Create `packages/shared-types/src/building.ts`: `BuildingRequestUploadInput` (`buildingId`, `contentType`, `sizeBytes`), `BuildingRequestUploadResponse`, `BuildingConfirmUploadInput` (`buildingId`, `objectKey`, `imageWidth`, `imageHeight`), `BuildingReplaceImageInput` (`buildingId`, `objectKey`, `imageWidth`, `imageHeight`) — mirror `floor-plan.ts` shapes.
-- [ ] 2.2 Add `export * from './building'` to `packages/shared-types/src/index.ts`; rebuild the package.
+- [x] 2.2 Add `export * from './building'` to `packages/shared-types/src/index.ts`; rebuild the package.
 - [ ] 2.3 In `floor-plan.ts`, add optional `buildingId: z.string().min(1).optional()` and `level: z.number().int().optional()` to `FloorPlanConfirmUploadInput`.
 
 ## 3. S3 storage helper (`packages/api/src/lib/storage/s3.ts`)
@@ -28,7 +28,7 @@
 - [ ] 4.5 `delete({ orgId, buildingId })` → delete building (FK `SetNull` orphans floors), org-guarded.
 - [ ] 4.6 `setLocation({ orgId, buildingId, latitude, longitude })` with `superRefine` "both numbers or both null" + range validation; org-guarded; persist via update.
 - [ ] 4.7 `requestUpload` / `confirmUpload` / `replaceImage` mirroring `floorPlan` (use `buildBuildingObjectKey`, prefix `uploads/staging/orgs/{orgId}/buildings/{buildingId}/`, `headObject` + `publicUrlFor`); org-guarded.
-- [ ] 4.8 Register `building: buildingRouter` in `packages/api/src/root.ts`.
+- [x] 4.8 Register `building: buildingRouter` in `packages/api/src/root.ts`.
 
 ## 5. FloorPlan router extensions (`packages/api/src/routers/floorPlan.ts`)
 
@@ -43,10 +43,10 @@
 
 ## 7. Web — building components (`apps/web/components/buildings/` — NEW)
 
-- [ ] 7.1 `building-card.tsx` — card for the Plans Buildings section; links to `/floor-plans/buildings/{buildingId}`.
+- [x] 7.1 `building-card.tsx` — card for the Plans Buildings section; links to `/floor-plans/buildings/{buildingId}`.
 - [ ] 7.2 `building-uploader.tsx` + `replace-building-image-button.tsx` — building-image upload/replace (mirror floor-plan uploader; reuse `readImageDimensions`; call `building.*`).
-- [ ] 7.3 `add-plan-menu.tsx` — dropdown with "Add Building" (name dialog → `building.create`) and "Add Plan" (existing `FloorPlanUploader`, no `buildingId`).
-- [ ] 7.4 `building-floor-map.tsx` — building image backdrop with absolutely-positioned draggable floor pins (use `pctToPx`/`pxToPct`); drag → `floorPlan.setBuildingPin`; click → navigate to floor editor; "no image" prompt state.
+- [x] 7.3 `add-plan-menu.tsx` — dropdown with "Add Building" (name dialog → `building.create`) and "Add Plan" (existing `FloorPlanUploader`, no `buildingId`).
+- [x] 7.4 `building-floor-map.tsx` — building image backdrop with absolutely-positioned draggable floor pins (use `pctToPx`/`pxToPct`); drag → `floorPlan.setBuildingPin`; click → navigate to floor editor; "no image" prompt state.
 
 ## 8. Web — Plans page + Building detail page
 

@@ -102,7 +102,7 @@ vi.mock('@/lib/utils', () => ({
 // ─── Component import (after mocks) ──────────────────────────────────────────
 
 import { FloorPlanGeoMap } from '../floor-plan-geo-map';
-import type { FloorPlanGeoItem } from '../floor-plan-geo-map';
+import type { FloorPlanGeoItem, BuildingGeoItem } from '../floor-plan-geo-map';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -255,5 +255,73 @@ describe('FloorPlanGeoMap', () => {
 
     expect(screen.getByTestId('naver-map')).toBeInTheDocument();
     expect(screen.queryAllByTestId(/^marker-/)).toHaveLength(0);
+  });
+
+  // ─── Building pin tests ──────────────────────────────────────────────────────
+
+  it('renders building pins alongside standalone floor-plan pins', () => {
+    const placedBuilding: BuildingGeoItem = {
+      id: 'b-1',
+      name: 'Building A',
+      latitude: 37.5672,
+      longitude: 126.9780,
+    };
+    render(
+      <FloorPlanGeoMap
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={SITE_COORD}
+        floorPlans={[placedFp]}
+        buildings={[placedBuilding]}
+        focusedFloorPlanId={null}
+      />,
+    );
+
+    // Both standalone floor plan and building markers should render
+    expect(screen.getByTestId('marker-fp-1')).toBeInTheDocument();
+    expect(screen.getByTestId('marker-building-b-1')).toBeInTheDocument();
+  });
+
+  it('unplaced buildings (null coordinates) are not rendered as markers', () => {
+    const unplacedBuilding: BuildingGeoItem = {
+      id: 'b-2',
+      name: 'Unplaced Building',
+      latitude: null,
+      longitude: null,
+    };
+    render(
+      <FloorPlanGeoMap
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={SITE_COORD}
+        floorPlans={[]}
+        buildings={[unplacedBuilding]}
+        focusedFloorPlanId={null}
+      />,
+    );
+
+    expect(screen.queryByTestId('marker-building-b-2')).not.toBeInTheDocument();
+  });
+
+  it('building markers are draggable', () => {
+    const placedBuilding: BuildingGeoItem = {
+      id: 'b-1',
+      name: 'Building A',
+      latitude: 37.5672,
+      longitude: 126.9780,
+    };
+    render(
+      <FloorPlanGeoMap
+        orgId="org-1"
+        siteId="site-1"
+        siteCoordinate={SITE_COORD}
+        floorPlans={[]}
+        buildings={[placedBuilding]}
+        focusedFloorPlanId={null}
+      />,
+    );
+
+    const buildingMarker = screen.getByTestId('marker-building-b-1');
+    expect(buildingMarker).toHaveAttribute('data-draggable', 'true');
   });
 });

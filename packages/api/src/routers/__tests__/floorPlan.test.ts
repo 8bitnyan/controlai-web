@@ -776,4 +776,57 @@ describe('floorPlan router — buildingId / level pass-through', () => {
       }),
     );
   });
+
+  it('confirmUpload passes buildingId and level to the created FloorPlan row', async () => {
+    const p = makePrisma();
+    p.floorPlan.create.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      buildingId: BUILDING_ID,
+      level: 1,
+      name: '1F',
+    });
+
+    const OBJECT_KEY = `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/uuid.png`;
+    const result = await makeCaller(p).confirmUpload({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      name: '1F',
+      kind: 'PLAN' as const,
+      objectKey: OBJECT_KEY,
+      imageWidth: 800,
+      imageHeight: 600,
+      buildingId: BUILDING_ID,
+      level: 1,
+    });
+
+    expect(p.floorPlan.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ buildingId: BUILDING_ID, level: 1 }),
+      }),
+    );
+    expect(result).toMatchObject({ buildingId: BUILDING_ID, level: 1 });
+  });
+
+  it('confirmUpload with cross-org buildingId → FORBIDDEN', async () => {
+    const p = makePrisma();
+    p.building.findUnique.mockResolvedValue({
+      id: BUILDING_ID,
+      site: { project: { orgId: OTHER_ORG_ID } },
+    });
+
+    const OBJECT_KEY = `uploads/staging/orgs/${ORG_ID}/sites/${SITE_ID}/uuid.png`;
+    await expect(
+      makeCaller(p).confirmUpload({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        name: '1F',
+        kind: 'PLAN' as const,
+        objectKey: OBJECT_KEY,
+        imageWidth: 800,
+        imageHeight: 600,
+        buildingId: BUILDING_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
 });

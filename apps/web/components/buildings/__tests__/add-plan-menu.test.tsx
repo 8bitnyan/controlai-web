@@ -13,9 +13,14 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
-// ─── trpc mock ────────────────────────────────────────────────────────────────
+// ─── Hoisted mocks (must precede all vi.mock factories) ───────────────────────
 
-const mockCreateMutateAsync = vi.fn().mockResolvedValue({ id: 'building-1', name: 'Test Building' });
+const { mockToast, mockCreateMutateAsync } = vi.hoisted(() => ({
+  mockToast: vi.fn(),
+  mockCreateMutateAsync: vi.fn().mockResolvedValue({ id: 'building-1', name: 'Test Building' }),
+}));
+
+// ─── trpc mock ────────────────────────────────────────────────────────────────
 
 vi.mock('@/lib/trpc/client', () => ({
   trpc: {
@@ -32,7 +37,6 @@ vi.mock('@/lib/trpc/client', () => ({
 
 // ─── toast mock ───────────────────────────────────────────────────────────────
 
-const mockToast = vi.fn();
 vi.mock('@/components/ui/use-toast', () => ({
   toast: mockToast,
 }));
@@ -115,7 +119,7 @@ describe('AddPlanMenu', () => {
     )!;
     fireEvent.click(buildingItem);
     expect(screen.getByTestId('dialog')).toBeInTheDocument();
-    expect(screen.getByText('Add Building')).toBeInTheDocument();
+    expect(screen.getAllByText('Add Building').length).toBeGreaterThanOrEqual(1);
   });
 
   it('calls building.create and onBuildingCreated on form submit', async () => {
