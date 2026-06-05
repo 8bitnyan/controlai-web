@@ -9,6 +9,7 @@ import {
   Layers,
   MapPin,
   PlusIcon,
+  Trash2,
 } from 'lucide-react';
 import { trpc } from '@/lib/trpc/client';
 import { Button } from '@/components/ui/button';
@@ -71,6 +72,33 @@ export default function BuildingDetailPage({ params }: Props) {
   const [setLocationOpen, setSetLocationOpen] = useState(false);
   const [latInput, setLatInput] = useState('');
   const [lngInput, setLngInput] = useState('');
+  const [deleteBuildingOpen, setDeleteBuildingOpen] = useState(false);
+  const [floorToDelete, setFloorToDelete] = useState<FloorItem | null>(null);
+
+  const deleteBuilding = trpc.building.delete.useMutation({
+    onSuccess: () => {
+      utils.building.list.invalidate({ orgId, siteId });
+      utils.floorPlan.list.invalidate({ orgId, siteId });
+      toast({ title: 'Building deleted. Its floors were kept as standalone plans.' });
+      router.push(
+        `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans`,
+      );
+    },
+    onError: (err) => {
+      toast({ variant: 'destructive', title: 'Failed to delete building', description: err.message });
+    },
+  });
+
+  const deleteFloor = trpc.floorPlan.delete.useMutation({
+    onSuccess: () => {
+      utils.building.get.invalidate({ orgId, buildingId });
+      setFloorToDelete(null);
+      toast({ title: 'Floor deleted.' });
+    },
+    onError: (err) => {
+      toast({ variant: 'destructive', title: 'Failed to delete floor', description: err.message });
+    },
+  });
 
   const setLocation = trpc.building.setLocation.useMutation({
     onSuccess: () => {
@@ -210,6 +238,17 @@ export default function BuildingDetailPage({ params }: Props) {
                     Remove from map
                   </Button>
                 )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDeleteBuildingOpen(true)}
+                  disabled={deleteBuilding.isPending}
+                  aria-label="Delete this building"
+                  className="text-destructive hover:text-destructive border-destructive/40 hover:bg-destructive/10"
+                >
+                  <Trash2 className="h-4 w-4 mr-1.5" aria-hidden />
+                  Delete Building
+                </Button>
               </div>
             </div>
 
@@ -317,10 +356,13 @@ export default function BuildingDetailPage({ params }: Props) {
                 ) : (
                   <ul className="space-y-1" aria-label="Floors of this building">
                     {floors.map((fp) => (
-                      <li key={fp.id}>
+                      <li
+                        key={fp.id}
+                        className="flex items-center gap-1 rounded-lg hover:bg-accent transition-colors group"
+                      >
                         <button
                           type="button"
-                          className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg hover:bg-accent transition-colors text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           onClick={() =>
                             router.push(
                               `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans/${fp.id}`,
@@ -342,6 +384,15 @@ export default function BuildingDetailPage({ params }: Props) {
                             Open →
                           </span>
                         </button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => setFloorToDelete(fp)}
+                          aria-label={`Delete floor ${fp.name}`}
+                          className="mr-1 h-8 w-8 shrink-0 text-muted-foreground/50 hover:text-destructive opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden />
+                        </Button>
                       </li>
                     ))}
                   </ul>
@@ -441,6 +492,79 @@ export default function BuildingDetailPage({ params }: Props) {
               </Button>
             </div>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete building confirmation */}
+      <Dialog open={deleteBuildingOpen} onOpenChange={setDeleteBuildingOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete {building.name}?</DialogTitle>
+            <DialogDescription>
+              This permanently deletes the building.{' '}
+              {floors.length > 0
+                ? `Its ${floors.length} floor${floors.length !== 1 ? 's' : ''} will not be deleted — they become standalone plans (unpinned) on the Plans page.`
+                : 'This building has no floors.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex gap-2 justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setDeleteBuildingOpen(false)}
+              disabled={deleteBuilding.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => deleteBuilding.mutate({ orgId, buildingId })}
+              disabled={deleteBuilding.isPending}
+            >
+              {deleteBuilding.isPending ? 'Deleting…' : 'Delete Building'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete floor confirmation */}
+      <Dialog
+        open={floorToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setFloorToDelete(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete floor {floorToDelete?.name}?</DialogTitle>
+            <DialogDescription>
+              This permanently deletes this floor plan and its placement on the
+              building image. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex gap-2 justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setFloorToDelete(null)}
+              disabled={deleteFloor.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (floorToDelete) {
+                  deleteFloor.mutate({ orgId, floorPlanId: floorToDelete.id });
+                }
+              }}
+              disabled={deleteFloor.isPending}
+            >
+              {deleteFloor.isPending ? 'Deleting…' : 'Delete Floor'}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
     </NaverMapsProvider>
