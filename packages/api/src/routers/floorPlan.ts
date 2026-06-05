@@ -27,6 +27,8 @@ const floorPlanCreateInput = z.object({
   realWorldScale: z.number().positive().optional(),
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
+  buildingId: z.string().cuid().optional(),
+  level: z.number().int().optional(),
 });
 
 const floorPlanUpdateInput = z.object({
@@ -45,7 +47,13 @@ const floorPlanUpdateInput = z.object({
 
 export const floorPlanRouter = router({
   list: orgProcedure
-    .input(z.object({ orgId: z.string().cuid(), siteId: z.string().cuid() }))
+    .input(
+      z.object({
+        orgId: z.string().cuid(),
+        siteId: z.string().cuid(),
+        buildingId: z.string().cuid().optional(),
+      }),
+    )
     .query(async ({ ctx, input }) => {
       const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
         (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
@@ -59,8 +67,13 @@ export const floorPlanRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN' });
       }
 
+      const where: Record<string, unknown> = { siteId: input.siteId };
+      if (input.buildingId !== undefined) {
+        where['buildingId'] = input.buildingId;
+      }
+
       return floorPlanRepo.findMany({
-        where: { siteId: input.siteId },
+        where,
         orderBy: { createdAt: 'asc' },
       });
     }),
@@ -71,6 +84,7 @@ export const floorPlanRouter = router({
       const siteRepo = ((ctx.prisma as unknown as { site?: { findUnique: Function }; siteGroup?: { findUnique: Function } }).site ??
         (ctx.prisma as unknown as { siteGroup?: { findUnique: Function } }).siteGroup);
       const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { create: Function } }).floorPlan;
+      const buildingRepoRef = (ctx.prisma as unknown as { building?: { findUnique: Function } }).building;
 
       const site = await siteRepo?.findUnique({
         where: { id: input.siteId },
@@ -78,6 +92,17 @@ export const floorPlanRouter = router({
       });
       if (!site || site.project.orgId !== ctx.orgId!) {
         throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      // Validate buildingId belongs to caller's org
+      if (input.buildingId) {
+        const building = await buildingRepoRef?.findUnique({
+          where: { id: input.buildingId },
+          include: { site: { include: { project: true } } },
+        });
+        if (!building || building.site.project.orgId !== ctx.orgId!) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
       }
 
       return floorPlanRepo.create({
@@ -92,6 +117,8 @@ export const floorPlanRouter = router({
           realWorldScale: input.realWorldScale,
           latitude: input.latitude,
           longitude: input.longitude,
+          buildingId: input.buildingId ?? null,
+          level: input.level ?? null,
         },
       });
     }),
@@ -172,6 +199,44 @@ export const floorPlanRouter = router({
       });
     }),
 
+  setBuildingPin: orgProcedure
+    .input(
+      z
+        .object({
+          orgId: z.string().cuid(),
+          floorPlanId: z.string().cuid(),
+          pinX: z.number().min(0).max(100).nullable(),
+          pinY: z.number().min(0).max(100).nullable(),
+        })
+        .superRefine((val, ctx) => {
+          const xNull = val.pinX === null;
+          const yNull = val.pinY === null;
+          if (xNull !== yNull) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: 'pinX and pinY must both be set or both be null',
+              path: xNull ? ['pinX'] : ['pinY'],
+            });
+          }
+        }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const floorPlanRepo = (ctx.prisma as unknown as { floorPlan: { findUnique: Function; update: Function } }).floorPlan;
+
+      const floorPlan = await floorPlanRepo.findUnique({
+        where: { id: input.floorPlanId },
+        include: { site: { include: { project: true } } },
+      });
+      if (!floorPlan || floorPlan.site.project.orgId !== ctx.orgId!) {
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+
+      return floorPlanRepo.update({
+        where: { id: input.floorPlanId },
+        data: { pinX: input.pinX, pinY: input.pinY },
+      });
+    }),
+
   requestUpload: orgProcedure
     .input(FloorPlanRequestUploadInput.extend({ orgId: z.string().cuid() }))
     .mutation(async ({ ctx, input }) => {
@@ -232,6 +297,18 @@ export const floorPlanRouter = router({
 
       const imageUrl = publicUrlFor(input.objectKey);
 
+      // Validate buildingId belongs to caller's org (if provided)
+      if (input.buildingId) {
+        const buildingRepo = (ctx.prisma as unknown as { building?: { findUnique: Function } }).building;
+        const building = await buildingRepo?.findUnique({
+          where: { id: input.buildingId },
+          include: { site: { include: { project: true } } },
+        });
+        if (!building || building.site.project.orgId !== ctx.orgId!) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+      }
+
       return floorPlanRepo.create({
         data: {
           siteId: input.siteId,
@@ -240,6 +317,8 @@ export const floorPlanRouter = router({
           imageUrl,
           imageWidth: input.imageWidth,
           imageHeight: input.imageHeight,
+          buildingId: input.buildingId ?? null,
+          level: input.level ?? null,
         },
       });
     }),

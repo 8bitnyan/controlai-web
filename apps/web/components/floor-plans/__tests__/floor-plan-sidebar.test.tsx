@@ -16,9 +16,16 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+// ─── next/navigation mock ─────────────────────────────────────────────────────
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: vi.fn() }),
+}));
+
 // ─── trpc mock ────────────────────────────────────────────────────────────────
 
 const mockSetLocationMutate = vi.fn();
+const mockBuildingSetLocationMutate = vi.fn();
 const mockInvalidate = vi.fn().mockResolvedValue(undefined);
 
 let mockSetLocationIsPending = false;
@@ -28,7 +35,7 @@ vi.mock('@/lib/trpc/client', () => ({
   trpc: {
     floorPlan: {
       setLocation: {
-        useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
+        useMutation: (_opts?: { onSuccess?: () => void }) => ({
           mutate: mockSetLocationMutate,
           get isPending() {
             return mockSetLocationIsPending;
@@ -39,8 +46,22 @@ vi.mock('@/lib/trpc/client', () => ({
         }),
       },
     },
+    building: {
+      setLocation: {
+        useMutation: (_opts?: { onSuccess?: () => void }) => ({
+          mutate: mockBuildingSetLocationMutate,
+          isPending: false,
+          variables: undefined,
+        }),
+      },
+    },
     useUtils: () => ({
       floorPlan: {
+        list: {
+          invalidate: mockInvalidate,
+        },
+      },
+      building: {
         list: {
           invalidate: mockInvalidate,
         },
@@ -57,7 +78,6 @@ vi.mock('@/components/ui/button', () => ({
     onClick,
     disabled,
     'aria-label': ariaLabel,
-    ...rest
   }: {
     children: React.ReactNode;
     onClick?: () => void;
@@ -315,7 +335,7 @@ describe('FloorPlanSidebar', () => {
       />,
     );
 
-    expect(screen.getByText(/No floor plans yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/No plans yet/i)).toBeInTheDocument();
     expect(screen.queryByText('Placed')).not.toBeInTheDocument();
     expect(screen.queryByText('Unplaced')).not.toBeInTheDocument();
   });
