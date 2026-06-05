@@ -73,6 +73,31 @@ export function buildFloorPlanObjectKey({
   return `uploads/staging/orgs/${orgId}/sites/${siteId}/${crypto.randomUUID()}.${ext}`;
 }
 
+export interface BuildBuildingObjectKeyInput {
+  orgId: string;
+  buildingId: string;
+  /** Must be 'png', 'jpg', or 'jpeg'. */
+  extension: string;
+}
+
+/**
+ * Generates a unique staging object key for a building image.
+ * Format: `uploads/staging/orgs/<orgId>/buildings/<buildingId>/<uuid>.<extension>`
+ */
+export function buildBuildingObjectKey({
+  orgId,
+  buildingId,
+  extension,
+}: BuildBuildingObjectKeyInput): string {
+  const ext = extension.toLowerCase();
+  if (!VALID_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Invalid extension "${extension}". Allowed: ${[...VALID_EXTENSIONS].join(', ')}`,
+    );
+  }
+  return `uploads/staging/orgs/${orgId}/buildings/${buildingId}/${crypto.randomUUID()}.${ext}`;
+}
+
 export interface PresignPutObjectInput {
   objectKey: string;
   contentType: string;

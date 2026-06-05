@@ -5,6 +5,7 @@ import { descendantsOfPool } from '../lib/pool-descendants';
 import { listUnregisteredDevicesInPool } from '../lib/list-unregistered-devices-in-pool';
 import { ownerAdminProcedure, orgProcedure, router } from '../trpc';
 import { listUnclaimedBoards } from './admin';
+import { writeAudit } from '../lib/audit-writer';
 
 type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction' | 'broker' | 'controlaiInstance'>;
 
@@ -325,6 +326,74 @@ export const incomingDeviceRouter = router({
       });
 
       return { released: incoming !== null, incomingId: incoming?.id ?? null };
+    }),
+
+  unbindNode: orgProcedure
+    .input(z.object({ orgId: z.string(), siteGroupId: z.string(), deviceKey: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      const device = await ctx.prisma.device.findUnique({ where: { deviceKey: input.deviceKey } });
+      if (!device) throw new TRPCError({ code: 'NOT_FOUND', message: 'Device not found' });
+
+      if (device.registrationState !== 'REGISTERED') {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'REGISTERED 상태의 디바이스만 등록 해제할 수 있습니다' });
+      }
+
+      const priorRealUuid = device.realUuid;
+
+      // Resolve broker ids for the site group's pool
+      const brokers = await ctx.prisma.broker.findMany({
+        where: { siteId: input.siteGroupId },
+        select: { id: true },
+      });
+      const brokerIds = brokers.map((b) => b.id);
+
+      // Find the LINKED IncomingDevice within this siteGroup's pool
+      const incoming = brokerIds.length > 0
+        ? await ctx.prisma.incomingDevice.findFirst({
+            where: { linkedDeviceId: input.deviceKey, rootBrokerId: { in: brokerIds }, status: 'LINKED' },
+          })
+        : null;
+
+      const updatedDevice = await ctx.prisma.$transaction(async (tx) => {
+        const updated = await tx.device.update({
+          where: { deviceKey: input.deviceKey },
+          data: {
+            realUuid: null,
+            registrationState: 'UNREGISTERED',
+            registeredAt: null,
+            registeredByUserId: null,
+            simulationDesired: true,
+          },
+        });
+
+        if (incoming) {
+          await tx.incomingDevice.update({
+            where: { id: incoming.id },
+            data: { status: 'NEW', linkedDeviceId: null },
+          });
+        }
+
+        return updated;
+      });
+
+      void writeAudit(ctx.prisma, {
+        orgId: input.orgId,
+        userId: ctx.userId,
+        action: 'device.unregister',
+        targetId: input.deviceKey,
+        targetType: 'Device',
+        metadata: {
+          priorRealUuid,
+          deviceKey: input.deviceKey,
+          releasedIncomingId: incoming?.id ?? null,
+        },
+      });
+
+      return {
+        device: updatedDevice,
+        released: incoming !== null,
+        incomingId: incoming?.id ?? null,
+      };
     }),
 
   sweep: ownerAdminProcedure
