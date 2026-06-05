@@ -50,7 +50,7 @@
 
 ## 8. Web — Plans page + Building detail page
 
-- [ ] 8.1 `sites/[siteId]/layout.tsx` — relabel tab `Floor Plans` → `Plans` (keep `/floor-plans` suffix).
+- [x] 8.1 `sites/[siteId]/layout.tsx` — relabel tab `Floor Plans` → `Plans` (keep `/floor-plans` suffix).
 - [ ] 8.2 `sites/[siteId]/floor-plans/page.tsx` — title "Plans"; replace single Add button with `add-plan-menu`; render Buildings section (`building.list`) + Plans section (standalone floor plans only, `buildingId == null`).
 - [ ] 8.3 Extend `floor-plan-geo-map.tsx` / `floor-plan-sidebar.tsx` / `floor-plan-placement-dialog.tsx` to also render building pins (distinct color), navigate on building-pin click, and drag→`building.setLocation`; exclude floors (`buildingId != null`) from standalone pins.
 - [ ] 8.4 `sites/[siteId]/floor-plans/buildings/[buildingId]/page.tsx` — NEW: render `building-floor-map`, Add Floor (FloorPlanUploader with `buildingId`), building-image upload/replace, set-building-location (reuse the location dialog/picker), floor list.

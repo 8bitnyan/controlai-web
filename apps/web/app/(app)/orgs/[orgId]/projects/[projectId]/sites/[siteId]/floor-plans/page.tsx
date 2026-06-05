@@ -1,15 +1,17 @@
 'use client';
 
 import React, { useState } from 'react';
-import { MapIcon } from 'lucide-react';
+import { MapIcon, MapPin } from 'lucide-react';
 import { trpc } from '@/lib/trpc/client';
 import { FloorPlanThumbnail } from '@/components/floor-plans/floor-plan-thumbnail';
 import { ReplaceFloorPlanImageButton } from '@/components/floor-plans/replace-floor-plan-image-button';
 import { FloorPlanGeoMap } from '@/components/floor-plans/floor-plan-geo-map';
 import { FloorPlanSidebar } from '@/components/floor-plans/floor-plan-sidebar';
+import { FloorPlanPlacementDialog } from '@/components/floor-plans/floor-plan-placement-dialog';
 import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
 import { BuildingCard } from '@/components/buildings/building-card';
 import { AddPlanMenu } from '@/components/buildings/add-plan-menu';
+import { Button } from '@/components/ui/button';
 
 interface Props {
   params: Promise<{ orgId: string; projectId: string; siteId: string }>;
@@ -56,6 +58,7 @@ export default function FloorPlansPage({ params }: Props) {
       : null;
 
   const [focusedFloorPlanId, setFocusedFloorPlanId] = useState<string | null>(null);
+  const [placementDialogOpen, setPlacementDialogOpen] = useState(false);
 
   function handleBuildingCreated() {
     utils.building.list.invalidate({ orgId, siteId });
@@ -104,12 +107,23 @@ export default function FloorPlansPage({ params }: Props) {
                   Manage buildings and floor plans for this site.
                 </p>
               </div>
-              <AddPlanMenu
-                orgId={orgId}
-                siteId={siteId}
-                onBuildingCreated={handleBuildingCreated}
-                onPlanCreated={handlePlanCreated}
-              />
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPlacementDialogOpen(true)}
+                  aria-label="Place plans and buildings on site map"
+                >
+                  <MapPin className="h-4 w-4 mr-1.5" aria-hidden />
+                  Place on Map
+                </Button>
+                <AddPlanMenu
+                  orgId={orgId}
+                  siteId={siteId}
+                  onBuildingCreated={handleBuildingCreated}
+                  onPlanCreated={handlePlanCreated}
+                />
+              </div>
             </div>
 
             {/* Loading skeleton */}
@@ -227,6 +241,18 @@ export default function FloorPlansPage({ params }: Props) {
           onFocus={setFocusedFloorPlanId}
         />
       </div>
+
+      {/* Full-screen placement dialog — shows both building and plan pins */}
+      <FloorPlanPlacementDialog
+        orgId={orgId}
+        siteId={siteId}
+        projectId={projectId}
+        siteCoordinate={siteCoordinate}
+        floorPlans={standalonePlanGeoItems}
+        buildings={buildingGeoItems}
+        open={placementDialogOpen}
+        onOpenChange={setPlacementDialogOpen}
+      />
     </NaverMapsProvider>
   );
 }
