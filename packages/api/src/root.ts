@@ -14,6 +14,7 @@ import { gatewayRouter } from './routers/gateway';
 import { deviceRouter } from './routers/device';
 import { adminRouter } from './routers/admin';
 import { floorPlanRouter } from './routers/floorPlan';
+import { buildingRouter } from './routers/building';
 import { devicePlacementRouter } from './routers/devicePlacement';
 import { projectDashboardRouter } from './routers/projectDashboard';
 import { systemDefaultsRouter } from './routers/systemDefaults';
@@ -26,6 +27,7 @@ export const appRouter = router({
   site: siteRouter,
   broker: brokerRouter,
   floorPlan: floorPlanRouter,
+  building: buildingRouter,
   devicePlacement: devicePlacementRouter,
   projectDashboard: projectDashboardRouter,
   // Backward compatibility: retain siteGroup namespace as an alias of site.

@@ -33,6 +33,8 @@ export const FloorPlanConfirmUploadInput = z.object({
   objectKey: z.string(),
   imageWidth: z.number().int().positive(),
   imageHeight: z.number().int().positive(),
+  buildingId: z.string().min(1).optional(),
+  level: z.number().int().optional(),
 });
 
 export type FloorPlanConfirmUploadInput = z.infer<typeof FloorPlanConfirmUploadInput>;

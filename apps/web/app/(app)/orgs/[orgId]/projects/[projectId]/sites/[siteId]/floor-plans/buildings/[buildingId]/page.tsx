@@ -1,0 +1,423 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  ArrowLeft,
+  Building2,
+  ImageIcon,
+  Layers,
+  MapPin,
+  PlusIcon,
+} from 'lucide-react';
+import { trpc } from '@/lib/trpc/client';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { toast } from '@/components/ui/use-toast';
+import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
+import { BuildingFloorMap } from '@/components/buildings/building-floor-map';
+import { BuildingUploader } from '@/components/buildings/building-uploader';
+import { ReplaceBuildingImageButton } from '@/components/buildings/replace-building-image-button';
+import { FloorPlanUploader } from '@/components/floor-plans/floor-plan-uploader';
+import { NaverMap, type MapMarker } from '@/components/maps/naver-map';
+
+interface Props {
+  params: Promise<{
+    orgId: string;
+    projectId: string;
+    siteId: string;
+    buildingId: string;
+  }>;
+}
+
+export default function BuildingDetailPage({ params }: Props) {
+  const { orgId, projectId, siteId, buildingId } = React.use(params);
+  const router = useRouter();
+  const utils = trpc.useUtils();
+
+  const { data: building, isLoading } = trpc.building.get.useQuery({ orgId, buildingId });
+
+  const [addFloorOpen, setAddFloorOpen] = useState(false);
+  const [uploadImageOpen, setUploadImageOpen] = useState(false);
+  const [setLocationOpen, setSetLocationOpen] = useState(false);
+  const [latInput, setLatInput] = useState('');
+  const [lngInput, setLngInput] = useState('');
+
+  const setLocation = trpc.building.setLocation.useMutation({
+    onSuccess: () => {
+      utils.building.get.invalidate({ orgId, buildingId });
+      utils.building.list.invalidate({ orgId, siteId });
+      setSetLocationOpen(false);
+      toast({ title: 'Building location updated.' });
+    },
+    onError: (err) => {
+      toast({ variant: 'destructive', title: 'Failed to set location', description: err.message });
+    },
+  });
+
+  function handleSetLocationSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const lat = parseFloat(latInput);
+    const lng = parseFloat(lngInput);
+    if (isNaN(lat) || isNaN(lng)) {
+      toast({ variant: 'destructive', title: 'Invalid coordinates', description: 'Enter valid numbers.' });
+      return;
+    }
+    setLocation.mutate({ orgId, buildingId, latitude: lat, longitude: lng });
+  }
+
+  function handleClearLocation() {
+    setLocation.mutate({ orgId, buildingId, latitude: null, longitude: null });
+  }
+
+  function handleFloorAdded() {
+    utils.building.get.invalidate({ orgId, buildingId });
+    setAddFloorOpen(false);
+    toast({ title: 'Floor added to building.' });
+  }
+
+  function handleImageUploaded() {
+    utils.building.get.invalidate({ orgId, buildingId });
+    setUploadImageOpen(false);
+  }
+
+  function handleImageReplaced() {
+    utils.building.get.invalidate({ orgId, buildingId });
+  }
+
+  function handlePinUpdated() {
+    utils.building.get.invalidate({ orgId, buildingId });
+  }
+
+  if (isLoading || !building) {
+    return (
+      <div className="p-6 space-y-4 animate-pulse">
+        <div className="h-8 bg-muted rounded w-48" />
+        <div className="h-64 bg-muted rounded" />
+      </div>
+    );
+  }
+
+  const floors = (building as any).floorPlans ?? [];
+  const isPlaced = building.latitude != null && building.longitude != null;
+
+  // Build map marker for building location display
+  const buildingMarker: MapMarker | null =
+    isPlaced
+      ? {
+          id: 'building-pin',
+          lat: (building as any).latitude!,
+          lng: (building as any).longitude!,
+          content: `<div style="background:#16a34a;color:#fff;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);">🏢 ${building.name}</div>`,
+          title: building.name,
+          draggable: false,
+        }
+      : null;
+
+  return (
+    <NaverMapsProvider>
+      <div className="flex flex-col h-full overflow-hidden">
+        <div className="flex-1 overflow-y-auto">
+          <div className="p-6 space-y-6 max-w-5xl mx-auto">
+            {/* Back + header */}
+            <div className="flex items-start gap-4">
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() =>
+                  router.push(
+                    `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans`,
+                  )
+                }
+                aria-label="Back to Plans"
+                className="mt-0.5 shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </Button>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-xl font-bold truncate">{building.name}</h2>
+                  {isPlaced && (
+                    <Badge variant="secondary" className="text-xs gap-1">
+                      <MapPin className="h-3 w-3" aria-hidden />
+                      Placed on map
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-sm text-muted-foreground mt-0.5">
+                  {floors.length === 0
+                    ? 'No floors yet'
+                    : `${floors.length} floor${floors.length !== 1 ? 's' : ''}`}
+                </p>
+              </div>
+              {/* Actions */}
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setLatInput(String((building as any).latitude ?? ''));
+                    setLngInput(String((building as any).longitude ?? ''));
+                    setSetLocationOpen(true);
+                  }}
+                  aria-label="Set building location on map"
+                >
+                  <MapPin className="h-4 w-4 mr-1.5" />
+                  {isPlaced ? 'Edit Location' : 'Set Location'}
+                </Button>
+                {isPlaced && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={handleClearLocation}
+                    disabled={setLocation.isPending}
+                    aria-label="Remove building from map"
+                    className="text-destructive hover:text-destructive"
+                  >
+                    Remove from map
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Two-column layout: building map + floor map */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Left: Building image / floor pin map */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                    <Layers className="h-4 w-4 text-muted-foreground" aria-hidden />
+                    Floor Pins
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    {(building as any).imageUrl ? (
+                      <ReplaceBuildingImageButton
+                        orgId={orgId}
+                        buildingId={buildingId}
+                        buildingName={building.name}
+                        onSuccess={handleImageReplaced}
+                      />
+                    ) : null}
+                    <Button
+                      size="sm"
+                      onClick={() => setAddFloorOpen(true)}
+                      aria-label="Add floor to building"
+                    >
+                      <PlusIcon className="h-4 w-4 mr-1.5" />
+                      Add Floor
+                    </Button>
+                  </div>
+                </div>
+
+                <BuildingFloorMap
+                  orgId={orgId}
+                  siteId={siteId}
+                  projectId={projectId}
+                  buildingId={buildingId}
+                  imageUrl={(building as any).imageUrl ?? null}
+                  imageWidth={(building as any).imageWidth ?? null}
+                  imageHeight={(building as any).imageHeight ?? null}
+                  floors={floors.map((fp: any) => ({
+                    id: fp.id,
+                    name: fp.name,
+                    pinX: fp.pinX ?? null,
+                    pinY: fp.pinY ?? null,
+                    level: fp.level ?? null,
+                  }))}
+                  onPinUpdated={handlePinUpdated}
+                  className="min-h-64"
+                />
+
+                {/* No image — upload prompt */}
+                {!(building as any).imageUrl && (
+                  <Button
+                    variant="outline"
+                    onClick={() => setUploadImageOpen(true)}
+                    className="w-full gap-2"
+                  >
+                    <ImageIcon className="h-4 w-4" aria-hidden />
+                    Upload Building Image
+                  </Button>
+                )}
+              </div>
+
+              {/* Right: Geo location minimap + floor list */}
+              <div className="space-y-3">
+                {/* Geo location minimap */}
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <MapPin className="h-4 w-4 text-muted-foreground" aria-hidden />
+                  Site Map Location
+                </h3>
+                <div className="h-48 rounded-xl overflow-hidden border border-border bg-muted/10">
+                  {isPlaced ? (
+                    <NaverMap
+                      center={{ lat: (building as any).latitude!, lng: (building as any).longitude! }}
+                      zoom={15}
+                      markers={buildingMarker ? [buildingMarker] : []}
+                      className="h-full w-full"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground">
+                      <MapPin className="h-6 w-6 opacity-40" aria-hidden />
+                      <p className="text-xs text-center px-4">
+                        No location set. Use "Set Location" to pin this building on the site map.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Floor list */}
+                <h3 className="text-sm font-semibold">Floors</h3>
+                {floors.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 py-8 text-center text-muted-foreground border-2 border-dashed rounded-xl">
+                    <Building2 className="h-8 w-8 opacity-30" aria-hidden />
+                    <p className="text-sm">No floors yet</p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setAddFloorOpen(true)}
+                    >
+                      <PlusIcon className="h-4 w-4 mr-1" />
+                      Add Floor
+                    </Button>
+                  </div>
+                ) : (
+                  <ul className="space-y-1" aria-label="Floors of this building">
+                    {floors.map((fp: any) => (
+                      <li key={fp.id}>
+                        <button
+                          type="button"
+                          className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg hover:bg-accent transition-colors text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          onClick={() =>
+                            router.push(
+                              `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans/${fp.id}`,
+                            )
+                          }
+                          aria-label={`Open floor editor for ${fp.name}`}
+                        >
+                          <Layers className="h-4 w-4 shrink-0 text-muted-foreground/60" aria-hidden />
+                          <div className="flex-1 min-w-0">
+                            <div className="text-sm font-medium truncate">{fp.name}</div>
+                            <div className="text-xs text-muted-foreground">
+                              {fp.pinX != null
+                                ? `Pinned at ${fp.pinX.toFixed(1)}%, ${fp.pinY?.toFixed(1)}%`
+                                : 'Not pinned on building image'}
+                              {fp.level != null && ` · Floor ${fp.level}`}
+                            </div>
+                          </div>
+                          <span className="text-xs text-muted-foreground/40 group-hover:text-primary transition-colors">
+                            Open →
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Add Floor dialog */}
+      <Dialog open={addFloorOpen} onOpenChange={setAddFloorOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add Floor</DialogTitle>
+            <DialogDescription>
+              Upload a floor plan to add it to {building.name}.
+            </DialogDescription>
+          </DialogHeader>
+          <FloorPlanUploader
+            orgId={orgId}
+            siteId={siteId}
+            buildingId={buildingId}
+            onSuccess={handleFloorAdded}
+          />
+        </DialogContent>
+      </Dialog>
+
+      {/* Upload building image dialog */}
+      <Dialog open={uploadImageOpen} onOpenChange={setUploadImageOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Upload Building Image</DialogTitle>
+            <DialogDescription>
+              Upload a PNG or JPEG image for {building.name}. Floors will be pinned onto this image.
+            </DialogDescription>
+          </DialogHeader>
+          <BuildingUploader
+            orgId={orgId}
+            buildingId={buildingId}
+            onSuccess={handleImageUploaded}
+          />
+        </DialogContent>
+      </Dialog>
+
+      {/* Set location dialog */}
+      <Dialog open={setLocationOpen} onOpenChange={setSetLocationOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Set Building Location</DialogTitle>
+            <DialogDescription>
+              Enter the geographic coordinates to place {building.name} on the site map.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSetLocationSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="building-lat" className="text-sm font-medium">
+                  Latitude
+                </label>
+                <Input
+                  id="building-lat"
+                  type="number"
+                  step="any"
+                  placeholder="-90 to 90"
+                  value={latInput}
+                  onChange={(e) => setLatInput(e.target.value)}
+                  disabled={setLocation.isPending}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="building-lng" className="text-sm font-medium">
+                  Longitude
+                </label>
+                <Input
+                  id="building-lng"
+                  type="number"
+                  step="any"
+                  placeholder="-180 to 180"
+                  value={lngInput}
+                  onChange={(e) => setLngInput(e.target.value)}
+                  disabled={setLocation.isPending}
+                />
+              </div>
+            </div>
+            <div className="flex gap-2 justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setSetLocationOpen(false)}
+                disabled={setLocation.isPending}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={setLocation.isPending}>
+                {setLocation.isPending ? 'Saving…' : 'Save Location'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </NaverMapsProvider>
+  );
+}

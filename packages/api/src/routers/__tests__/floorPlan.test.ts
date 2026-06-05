@@ -1,6 +1,6 @@
 // TDD: scaffolded in Wave 1 of restructure-site-hierarchy. Router lands in Wave 2.
 // Expected: failing/not-found until corresponding router is implemented.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { floorPlanRouter } from '../floorPlan';
 
 vi.mock('../../lib/storage/s3', () => ({
@@ -16,6 +16,9 @@ const ORG_ID = 'cmorg000000000000000000001';
 const SITE_ID = 'cmsite000000000000000000001';
 const FLOOR_PLAN_ID = 'cmfloorplan000000000000001';
 
+const BUILDING_ID = 'cmbuilding000000000000001';
+const OTHER_ORG_ID = 'cmorg_other_________________';
+
 function makePrisma() {
   return {
     organizationMember: { findUnique: vi.fn().mockResolvedValue({ role: 'OWNER' }) },
@@ -27,6 +30,9 @@ function makePrisma() {
       delete: vi.fn(),
       findUnique: vi.fn().mockResolvedValue({ id: FLOOR_PLAN_ID, site: { project: { orgId: ORG_ID } } }),
       findFirst: vi.fn().mockResolvedValue({ id: FLOOR_PLAN_ID, site: { project: { orgId: ORG_ID } } }),
+    },
+    building: {
+      findUnique: vi.fn().mockResolvedValue({ id: BUILDING_ID, site: { project: { orgId: ORG_ID } } }),
     },
   };
 }
@@ -577,5 +583,197 @@ describe('floorPlan router — replaceImage', () => {
         imageHeight: 1080,
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'upload not found' });
+  });
+});
+
+// ─── setBuildingPin ───────────────────────────────────────────────────────────
+
+describe('floorPlan router — setBuildingPin', () => {
+  it('persists pinX and pinY', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, pinX: 45.0, pinY: 55.0 });
+
+    const result = await makeCaller(p).setBuildingPin({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      pinX: 45.0,
+      pinY: 55.0,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { pinX: 45.0, pinY: 55.0 } }),
+    );
+    expect(result).toMatchObject({ pinX: 45.0, pinY: 55.0 });
+  });
+
+  it('clears pin when both are null', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, pinX: null, pinY: null });
+
+    await makeCaller(p).setBuildingPin({
+      orgId: ORG_ID,
+      floorPlanId: FLOOR_PLAN_ID,
+      pinX: null,
+      pinY: null,
+    });
+
+    expect(p.floorPlan.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { pinX: null, pinY: null } }),
+    );
+  });
+
+  it('rejects pinX out of range (> 100) → BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setBuildingPin({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        pinX: 101,
+        pinY: 50,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects pinY out of range (< 0) → BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setBuildingPin({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        pinX: 50,
+        pinY: -1,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects when only pinX is set (pinY null) → BAD_REQUEST', async () => {
+    const p = makePrisma();
+    await expect(
+      makeCaller(p).setBuildingPin({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        pinX: 50,
+        pinY: null,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('rejects cross-org floor → FORBIDDEN', async () => {
+    const p = makePrisma();
+    p.floorPlan.findUnique.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      site: { project: { orgId: OTHER_ORG_ID } },
+    });
+
+    await expect(
+      makeCaller(p).setBuildingPin({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        pinX: 50,
+        pinY: 50,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(p.floorPlan.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts boundary values 0 and 100', async () => {
+    const p = makePrisma();
+    p.floorPlan.update.mockResolvedValue({ id: FLOOR_PLAN_ID, pinX: 0, pinY: 100 });
+
+    await expect(
+      makeCaller(p).setBuildingPin({
+        orgId: ORG_ID,
+        floorPlanId: FLOOR_PLAN_ID,
+        pinX: 0,
+        pinY: 100,
+      }),
+    ).resolves.toBeDefined();
+  });
+});
+
+// ─── buildingId / level pass-through ─────────────────────────────────────────
+
+describe('floorPlan router — buildingId / level pass-through', () => {
+  it('create passes buildingId and level to the DB', async () => {
+    const p = makePrisma();
+    p.floorPlan.create.mockResolvedValue({
+      id: FLOOR_PLAN_ID,
+      siteId: SITE_ID,
+      buildingId: BUILDING_ID,
+      level: 2,
+      name: '2F',
+    });
+
+    const result = await makeCaller(p).create({
+      orgId: ORG_ID,
+      siteId: SITE_ID,
+      name: '2F',
+      buildingId: BUILDING_ID,
+      level: 2,
+    });
+
+    expect(p.floorPlan.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ buildingId: BUILDING_ID, level: 2 }),
+      }),
+    );
+    expect(result).toMatchObject({ buildingId: BUILDING_ID, level: 2 });
+  });
+
+  it('create with cross-org buildingId → FORBIDDEN', async () => {
+    const p = makePrisma();
+    p.building.findUnique.mockResolvedValue({
+      id: BUILDING_ID,
+      site: { project: { orgId: OTHER_ORG_ID } },
+    });
+
+    await expect(
+      makeCaller(p).create({
+        orgId: ORG_ID,
+        siteId: SITE_ID,
+        name: '2F',
+        buildingId: BUILDING_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('create without buildingId stores buildingId=null', async () => {
+    const p = makePrisma();
+    p.floorPlan.create.mockResolvedValue({ id: FLOOR_PLAN_ID, buildingId: null, siteId: SITE_ID, name: 'Standalone' });
+
+    await makeCaller(p).create({ orgId: ORG_ID, siteId: SITE_ID, name: 'Standalone' });
+
+    expect(p.floorPlan.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ buildingId: null }),
+      }),
+    );
+  });
+
+  it('list with buildingId filter passes it to the where clause', async () => {
+    const p = makePrisma();
+    p.floorPlan.findMany.mockResolvedValue([{ id: FLOOR_PLAN_ID, buildingId: BUILDING_ID }]);
+
+    await makeCaller(p).list({ orgId: ORG_ID, siteId: SITE_ID, buildingId: BUILDING_ID });
+
+    expect(p.floorPlan.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ buildingId: BUILDING_ID }),
+      }),
+    );
+  });
+
+  it('list without buildingId filter does not restrict by building', async () => {
+    const p = makePrisma();
+    p.floorPlan.findMany.mockResolvedValue([]);
+
+    await makeCaller(p).list({ orgId: ORG_ID, siteId: SITE_ID });
+
+    expect(p.floorPlan.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.not.objectContaining({ buildingId: expect.anything() }),
+      }),
+    );
   });
 });
