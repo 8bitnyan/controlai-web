@@ -30,6 +30,8 @@ type AcceptedContentType = (typeof ACCEPTED_TYPES)[number];
 interface Props {
   orgId: string;
   siteId: string;
+  /** When set, the created floor plan belongs to this building. */
+  buildingId?: string;
   onSuccess: (floorPlan: unknown) => void;
 }
 
@@ -49,7 +51,7 @@ function readImageDimensions(file: File): Promise<{ width: number; height: numbe
   });
 }
 
-export function FloorPlanUploader({ orgId, siteId, onSuccess }: Props) {
+export function FloorPlanUploader({ orgId, siteId, buildingId, onSuccess }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
   const [kind, setKind] = useState<FloorPlanKind>('PLAN');
@@ -121,6 +123,7 @@ export function FloorPlanUploader({ orgId, siteId, onSuccess }: Props) {
         objectKey,
         imageWidth: width,
         imageHeight: height,
+        buildingId: buildingId ?? undefined,
       });
 
       toast({ title: 'Floor plan uploaded successfully.' });

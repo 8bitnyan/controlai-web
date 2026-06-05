@@ -2,20 +2,37 @@
  * Unit tests for FloorPlanPlacementDialog component.
  *
  * Verifies:
- *  (a) when siteCoordinate is null → shows "Set the site location first" + button calling onSetSiteLocation
- *  (b) when siteCoordinate set → renders sidebar with unplaced + placed sections and floor plan names
- *  (c) unplaced rows have draggable=true and dragStart sets dataTransfer with 'application/floor-plan-id'
- *  (d) a Placed row Remove button calls setLocation.mutate with latitude:null, longitude:null
- *  (e) dropEventToLatLng helper converts clientX/Y correctly
+ *  - Shows "Set the site location first" when siteCoordinate is null
+ *  - Renders sidebar with building and plan sections
+ *  - Buildings and plans are listed in sidebar with correct labels
+ *  - Clicking "Place" on an unplaced building calls building.setLocation
+ *  - Clicking "Remove" on a placed building calls building.setLocation with nulls
+ *  - Clicking building name navigates to building detail page
+ *  - Remove button on placed plan calls floorPlan.setLocation with nulls
+ *  - Dialog title is present
+ *  - Legend shows building and plan pin colors
  */
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
+// ─── Hoisted mocks ────────────────────────────────────────────────────────────
+
+const { mockFpSetLocationMutate, mockBldSetLocationMutate, mockPush } = vi.hoisted(() => ({
+  mockFpSetLocationMutate: vi.fn(),
+  mockBldSetLocationMutate: vi.fn(),
+  mockPush: vi.fn(),
+}));
+
+// ─── next/navigation mock ─────────────────────────────────────────────────────
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+}));
+
 // ─── trpc mock ────────────────────────────────────────────────────────────────
 
-const mockSetLocationMutate = vi.fn();
 const mockInvalidate = vi.fn().mockResolvedValue(undefined);
 
 vi.mock('@/lib/trpc/client', () => ({
@@ -23,172 +40,85 @@ vi.mock('@/lib/trpc/client', () => ({
     floorPlan: {
       setLocation: {
         useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
-          mutate: mockSetLocationMutate,
+          mutate: mockFpSetLocationMutate,
+          isPending: false,
+          variables: undefined,
+        }),
+      },
+    },
+    building: {
+      setLocation: {
+        useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
+          mutate: mockBldSetLocationMutate,
           isPending: false,
           variables: undefined,
         }),
       },
     },
     useUtils: () => ({
-      floorPlan: {
-        list: {
-          invalidate: mockInvalidate,
-        },
-      },
+      floorPlan: { list: { invalidate: mockInvalidate } },
+      building: { list: { invalidate: mockInvalidate } },
     }),
   },
 }));
 
-// ─── NaverMaps provider mock ───────────────────────────────────────────────────
+// ─── NaverMaps provider mock ─────────────────────────────────────────────────
 
 vi.mock('@/components/providers/navermaps-provider', () => ({
-  NaverMapsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useNaverMaps: () => ({ status: 'ready' }),
+  useNaverMaps: () => ({ status: 'loading' }), // keeps map area in loading state (no DOM mount needed)
 }));
 
-// ─── window.naver stub ────────────────────────────────────────────────────────
-
-// Minimal naver.maps stubs sufficient for render (no real SDK in jsdom).
-const mockMapGetElement = vi.fn(() => ({
-  getBoundingClientRect: () => ({ left: 0, top: 0 }),
-}));
-const mockMapGetProjection = vi.fn(() => ({
-  fromOffsetToCoord: vi.fn(({ x, y }: { x: number; y: number }) => ({
-    lat: () => 37.5 + y * 0.0001,
-    lng: () => 126.9 + x * 0.0001,
-  })),
-}));
-
-class MockMap {
-  getElement = mockMapGetElement;
-  getProjection = mockMapGetProjection;
-  setCenter = vi.fn();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  addListener = vi.fn(() => 'listener-handle');
-}
-
-class MockMarker {
-  setMap = vi.fn();
-  setPosition = vi.fn();
-  setIcon = vi.fn();
-}
-
-class MockPoint {
-  x: number;
-  y: number;
-  constructor(x: number, y: number) {
-    this.x = x;
-    this.y = y;
-  }
-}
-
-class MockLatLng {
-  _lat: number;
-  _lng: number;
-  constructor(lat: number, lng: number) {
-    this._lat = lat;
-    this._lng = lng;
-  }
-  lat() { return this._lat; }
-  lng() { return this._lng; }
-}
-
-const MockEvent = {
-  addListener: vi.fn((target: unknown, event: string, cb: unknown) => 'listener-handle'),
-  removeListener: vi.fn(),
-};
-
-// Stub global naver.maps with minimal fakes sufficient for render.
-// Cast through unknown to satisfy the strict SDK constructor signatures.
-(window as unknown as { naver: unknown }).naver = {
-  maps: {
-    Map: MockMap as unknown as typeof naver.maps.Map,
-    Marker: MockMarker as unknown as typeof naver.maps.Marker,
-    Point: MockPoint as unknown as typeof naver.maps.Point,
-    LatLng: MockLatLng as unknown as typeof naver.maps.LatLng,
-    Event: MockEvent as unknown as typeof naver.maps.Event,
-  },
-};
-
-// ─── Dialog / Button / UI mocks ───────────────────────────────────────────────
-
-vi.mock('@/components/ui/dialog', () => ({
-  Dialog: ({
-    open,
-    children,
-  }: {
-    open: boolean;
-    onOpenChange?: (open: boolean) => void;
-    children: React.ReactNode;
-  }) => (open ? <div data-testid="dialog">{children}</div> : null),
-  DialogContent: ({ children, className }: { children: React.ReactNode; className?: string }) => (
-    <div data-testid="dialog-content" className={className}>{children}</div>
-  ),
-  DialogHeader: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="dialog-header">{children}</div>
-  ),
-  DialogTitle: ({ children }: { children: React.ReactNode }) => (
-    <h2 data-testid="dialog-title">{children}</h2>
-  ),
-  DialogDescription: ({ children }: { children: React.ReactNode }) => (
-    <p data-testid="dialog-description">{children}</p>
-  ),
-}));
-
-vi.mock('@/components/ui/button', () => ({
-  Button: ({
-    children,
-    onClick,
-    disabled,
-    'aria-label': ariaLabel,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    onClick?: () => void;
-    disabled?: boolean;
-    'aria-label'?: string;
-    [key: string]: unknown;
-  }) => (
-    <button onClick={onClick} disabled={disabled} aria-label={ariaLabel}>
-      {children}
-    </button>
-  ),
-}));
+// ─── UI mocks ─────────────────────────────────────────────────────────────────
 
 vi.mock('@/lib/utils', () => ({
   cn: (...classes: (string | undefined | false)[]) => classes.filter(Boolean).join(' '),
 }));
 
-// ─── Component import (after mocks) ──────────────────────────────────────────
+vi.mock('@/components/ui/button', () => ({
+  Button: ({ children, onClick, disabled, 'aria-label': ariaLabel, type, variant, size, ...rest }: any) => (
+    <button onClick={onClick} disabled={disabled} aria-label={ariaLabel} type={type ?? 'button'}>
+      {children}
+    </button>
+  ),
+}));
 
-import { FloorPlanPlacementDialog, dropEventToLatLng } from '../floor-plan-placement-dialog';
-import type { FloorPlanGeoItem } from '../floor-plan-geo-map';
+vi.mock('@/components/ui/dialog', () => ({
+  Dialog: ({ children, open }: any) => (open ? <div data-testid="dialog">{children}</div> : null),
+  DialogContent: ({ children }: any) => <div data-testid="dialog-content">{children}</div>,
+  DialogHeader: ({ children }: any) => <div>{children}</div>,
+  DialogTitle: ({ children }: any) => <h2>{children}</h2>,
+  DialogDescription: ({ children }: any) => <p>{children}</p>,
+}));
 
-// ─── Fixtures ─────────────────────────────────────────────────────────────────
+// ─── Component import ─────────────────────────────────────────────────────────
+
+import { FloorPlanPlacementDialog } from '../floor-plan-placement-dialog';
+
+// ─── Fixtures ────────────────────────────────────────────────────────────────
 
 const SITE_COORD = { lat: 37.5665, lng: 126.978 };
+const ORG_ID = 'org-1';
+const SITE_ID = 'site-1';
+const PROJECT_ID = 'proj-1';
 
-const placedFp: FloorPlanGeoItem = {
-  id: 'fp-1',
-  name: 'Ground Floor',
-  latitude: 37.567,
-  longitude: 126.979,
-};
+const placedBuilding = { id: 'b-1', name: 'Building A', latitude: 37.5672, longitude: 126.979 };
+const unplacedBuilding = { id: 'b-2', name: 'Building B', latitude: null, longitude: null };
+const placedPlan = { id: 'fp-1', name: 'Ground Floor Plan', latitude: 37.568, longitude: 126.98 };
+const unplacedPlan = { id: 'fp-2', name: 'Roof Plan', latitude: null, longitude: null };
 
-const unplacedFp: FloorPlanGeoItem = {
-  id: 'fp-2',
-  name: 'Basement',
-  latitude: null,
-  longitude: null,
-};
-
-const defaultProps = {
-  orgId: 'org-1',
-  siteId: 'site-1',
-  floorPlans: [placedFp, unplacedFp],
-  open: true,
-  onOpenChange: vi.fn(),
-};
+function renderDialog(overrides: Partial<React.ComponentProps<typeof FloorPlanPlacementDialog>> = {}) {
+  const defaults: React.ComponentProps<typeof FloorPlanPlacementDialog> = {
+    orgId: ORG_ID,
+    siteId: SITE_ID,
+    projectId: PROJECT_ID,
+    siteCoordinate: SITE_COORD,
+    floorPlans: [placedPlan, unplacedPlan],
+    buildings: [placedBuilding, unplacedBuilding],
+    open: true,
+    onOpenChange: vi.fn(),
+  };
+  return render(<FloorPlanPlacementDialog {...defaults} {...overrides} />);
+}
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
@@ -197,109 +127,84 @@ describe('FloorPlanPlacementDialog', () => {
     vi.clearAllMocks();
   });
 
-  // (a) gating: no site coordinate
-  describe('when siteCoordinate is null', () => {
-    it('shows "Set the site location first" message', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={null} />);
-      expect(screen.getByText(/Set the site location first/i)).toBeInTheDocument();
-    });
-
-    it('shows "Set site location" button when onSetSiteLocation is provided', () => {
-      const onSetSiteLocation = vi.fn();
-      const onOpenChange = vi.fn();
-      render(
-        <FloorPlanPlacementDialog
-          {...defaultProps}
-          siteCoordinate={null}
-          onSetSiteLocation={onSetSiteLocation}
-          onOpenChange={onOpenChange}
-        />,
-      );
-      const btn = screen.getByRole('button', { name: /Set site location/i });
-      expect(btn).toBeInTheDocument();
-      fireEvent.click(btn);
-      expect(onSetSiteLocation).toHaveBeenCalledTimes(1);
-      // Dialog should close when navigating to site-location flow.
-      expect(onOpenChange).toHaveBeenCalledWith(false);
-    });
-
-    it('does not show "Set site location" button when onSetSiteLocation is absent', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={null} />);
-      expect(screen.queryByRole('button', { name: /Set site location/i })).not.toBeInTheDocument();
-    });
+  it('renders dialog title', () => {
+    renderDialog();
+    expect(screen.getByRole('heading', { name: /Place Plans/i })).toBeInTheDocument();
   });
 
-  // (b) with site coordinate
-  describe('when siteCoordinate is set', () => {
-    it('renders the sidebar with floor plan names', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      expect(screen.getByText('Ground Floor')).toBeInTheDocument();
-      expect(screen.getByText('Basement')).toBeInTheDocument();
-    });
-
-    it('shows Unplaced and Placed section headers', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      expect(screen.getByText('Unplaced')).toBeInTheDocument();
-      expect(screen.getByText('Placed')).toBeInTheDocument();
-    });
-
-    it('shows placed floor plan coordinates in sidebar', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      expect(screen.getByText(/37\.5670.*126\.9790/)).toBeInTheDocument();
-    });
+  it('shows site location prompt when siteCoordinate is null', () => {
+    renderDialog({ siteCoordinate: null });
+    expect(screen.getByText(/Set the site location first/i)).toBeInTheDocument();
   });
 
-  // (c) draggable unplaced rows
-  describe('unplaced row drag behaviour', () => {
-    it('unplaced rows are draggable', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      const row = screen.getByText('Basement').closest('[draggable]');
-      expect(row).toHaveAttribute('draggable', 'true');
-    });
-
-    it('dragStart sets dataTransfer with application/floor-plan-id', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      const row = screen.getByText('Basement').closest('[draggable]') as HTMLElement;
-      const setData = vi.fn();
-      fireEvent.dragStart(row, {
-        dataTransfer: { setData, effectAllowed: '' },
-      });
-      expect(setData).toHaveBeenCalledWith('application/floor-plan-id', 'fp-2');
-    });
+  it('lists placed building in sidebar', () => {
+    renderDialog();
+    expect(screen.getByText('Building A')).toBeInTheDocument();
   });
 
-  // (d) placed row Remove button
-  describe('placed row Remove button', () => {
-    it('calls setLocation.mutate with null lat/lng when Remove is clicked', () => {
-      render(<FloorPlanPlacementDialog {...defaultProps} siteCoordinate={SITE_COORD} />);
-      const removeBtn = screen.getByRole('button', { name: /Remove Ground Floor from map/i });
-      fireEvent.click(removeBtn);
-      expect(mockSetLocationMutate).toHaveBeenCalledWith({
-        orgId: 'org-1',
-        floorPlanId: 'fp-1',
-        latitude: null,
-        longitude: null,
-      });
-    });
+  it('lists unplaced building with Place button', () => {
+    renderDialog();
+    expect(screen.getByText('Building B')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Place Building B/i })).toBeInTheDocument();
   });
-});
 
-// ─── dropEventToLatLng helper ─────────────────────────────────────────────────
+  it('lists placed plan in sidebar', () => {
+    renderDialog();
+    expect(screen.getByText('Ground Floor Plan')).toBeInTheDocument();
+  });
 
-describe('dropEventToLatLng', () => {
-  it('computes container-relative offset and calls fromOffsetToCoord', () => {
-    const mockFromOffsetToCoord = vi.fn(() => ({ lat: () => 37.57, lng: () => 126.98 }));
-    const mockMap = {
-      getElement: () => ({
-        getBoundingClientRect: () => ({ left: 100, top: 50 }),
-      }),
-      getProjection: () => ({ fromOffsetToCoord: mockFromOffsetToCoord }),
-    } as unknown as naver.maps.Map;
+  it('lists unplaced plan with drag hint', () => {
+    renderDialog();
+    expect(screen.getByText('Roof Plan')).toBeInTheDocument();
+    expect(screen.getByText(/Drag onto map to place/i)).toBeInTheDocument();
+  });
 
-    const result = dropEventToLatLng(mockMap, { clientX: 300, clientY: 250 });
+  it('clicking Place button on unplaced building calls building.setLocation with site coords', () => {
+    renderDialog();
+    const placeBtn = screen.getByRole('button', { name: /Place Building B/i });
+    fireEvent.click(placeBtn);
+    expect(mockBldSetLocationMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ buildingId: 'b-2', latitude: SITE_COORD.lat, longitude: SITE_COORD.lng }),
+    );
+  });
 
-    expect(mockFromOffsetToCoord).toHaveBeenCalledWith(expect.objectContaining({ x: 200, y: 200 }));
-    expect(result.lat()).toBe(37.57);
-    expect(result.lng()).toBe(126.98);
+  it('clicking Remove on placed building calls building.setLocation with nulls', () => {
+    renderDialog();
+    const removeBtn = screen.getByRole('button', { name: /Remove Building A from map/i });
+    fireEvent.click(removeBtn);
+    expect(mockBldSetLocationMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ buildingId: 'b-1', latitude: null, longitude: null }),
+    );
+  });
+
+  it('clicking Remove on placed plan calls floorPlan.setLocation with nulls', () => {
+    renderDialog();
+    const removeBtn = screen.getByRole('button', { name: /Remove Ground Floor Plan from map/i });
+    fireEvent.click(removeBtn);
+    expect(mockFpSetLocationMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ floorPlanId: 'fp-1', latitude: null, longitude: null }),
+    );
+  });
+
+  it('clicking building name navigates to building detail page', () => {
+    const onOpenChange = vi.fn();
+    renderDialog({ onOpenChange });
+    const buildingLink = screen.getByRole('button', { name: /Navigate to Building A building page/i });
+    fireEvent.click(buildingLink);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(mockPush).toHaveBeenCalledWith(
+      expect.stringContaining(`/floor-plans/buildings/b-1`),
+    );
+  });
+
+  it('does not render dialog when open is false', () => {
+    renderDialog({ open: false });
+    expect(screen.queryByTestId('dialog')).not.toBeInTheDocument();
+  });
+
+  it('shows Buildings and Plans section headers', () => {
+    renderDialog();
+    expect(screen.getAllByText(/Buildings/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Plans/i).length).toBeGreaterThan(0);
   });
 });

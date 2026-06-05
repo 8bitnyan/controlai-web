@@ -24,7 +24,7 @@ const TABS = [
   { label: 'Devices', suffix: '/devices' },
   { label: 'Gateways', suffix: '/gateways' },
   { label: '브로커', suffix: '/brokers' },
-  { label: 'Floor Plans', suffix: '/floor-plans' },
+  { label: 'Plans', suffix: '/floor-plans' },
   { label: 'TSDB', suffix: '/tsdb' },
 ] as const;
 

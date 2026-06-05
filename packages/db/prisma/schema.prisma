@@ -230,6 +230,7 @@ model Site {
   children    Site[]       @relation("SiteHierarchy")
   brokers     Broker[]
   floorPlans  FloorPlan[]
+  buildings   Building[]
   nodeConfigs NodeConfig[]
   dashboard   Dashboard?
   applyRuns   ApplyRun[]
@@ -239,6 +240,26 @@ model Site {
   @@index([projectId])
   @@index([parentSiteId])
   @@map("SiteGroup")
+}
+
+// ─── Building ─────────────────────────────────────────────────────────────────
+
+model Building {
+  id          String   @id @default(cuid())
+  siteId      String
+  name        String
+  imageUrl    String?
+  imageWidth  Int?
+  imageHeight Int?
+  latitude    Float?   // geo-pin on the SITE map
+  longitude   Float?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  site       Site        @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  floorPlans FloorPlan[]
+
+  @@index([siteId])
 }
 
 // ─── Site ─────────────────────────────────────────────────────────────────────
@@ -513,6 +534,7 @@ model Gateway {
 model FloorPlan {
   id             String            @id @default(cuid())
   siteId         String
+  buildingId     String?           // null = standalone plan; set = floor of a building
   name           String
   kind           FloorPlanKind     @default(PLAN)
   imageUrl       String?
@@ -520,14 +542,19 @@ model FloorPlan {
   imageHeight    Int?
   realWorldUnit  String            @default("PX")
   realWorldScale Float?
-  latitude       Float?
-  longitude      Float?
+  latitude       Float?            // used only when buildingId == null
+  longitude      Float?            // used only when buildingId == null
+  pinX           Float?            // percent 0–100 position on building image (buildingId != null)
+  pinY           Float?            // percent 0–100 position on building image (buildingId != null)
+  level          Int?              // optional floor ordinal within a building
   createdAt      DateTime          @default(now())
   updatedAt      DateTime          @updatedAt
   site           Site              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  building       Building?         @relation(fields: [buildingId], references: [id], onDelete: SetNull)
   placements     DevicePlacement[]
 
   @@index([siteId])
+  @@index([buildingId])
 }
 
 enum FloorPlanKind {
