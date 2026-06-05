@@ -143,6 +143,38 @@ describe('building router — CRUD', () => {
     expect(result).toMatchObject({ id: BUILDING_ID });
   });
 
+  it('delete orphans floors via onDelete:SetNull — router does NOT delete or update FloorPlan rows', async () => {
+    // The FK `building Building? @relation(... onDelete: SetNull)` on FloorPlan ensures the
+    // DB sets buildingId=null automatically. The router must not manually delete or updateMany
+    // floor plan rows — doing so would be both redundant and error-prone.
+    const p = makePrisma();
+    // Simulate a building that has two floors
+    p.building.findUnique.mockResolvedValue({
+      ...BUILDING_ROW,
+      site: { project: { orgId: ORG_ID } },
+      floorPlans: [
+        { id: 'fp-1', buildingId: BUILDING_ID },
+        { id: 'fp-2', buildingId: BUILDING_ID },
+      ],
+    });
+    p.building.delete.mockResolvedValue({ id: BUILDING_ID });
+    // Extend the prisma mock with a floorPlan repo that would reveal accidental calls
+    const fpDelete = vi.fn();
+    const fpUpdateMany = vi.fn();
+    (p as any).floorPlan = {
+      ...(p as any).floorPlan,
+      delete: fpDelete,
+      updateMany: fpUpdateMany,
+    };
+
+    await makeCaller(p as any).delete({ orgId: ORG_ID, buildingId: BUILDING_ID });
+
+    expect(p.building.delete).toHaveBeenCalledWith({ where: { id: BUILDING_ID } });
+    // The router must NOT touch floor plan rows — cascade is at the DB layer
+    expect(fpDelete).not.toHaveBeenCalled();
+    expect(fpUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('delete rejects cross-org building → FORBIDDEN', async () => {
     const p = makePrisma();
     p.building.findUnique.mockResolvedValue({ ...BUILDING_ROW, site: { project: { orgId: OTHER_ORG_ID } } });
