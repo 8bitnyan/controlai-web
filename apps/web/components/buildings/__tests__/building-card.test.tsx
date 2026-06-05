@@ -22,12 +22,10 @@ vi.mock('next/link', () => ({
     href,
     children,
     className,
-    ...rest
   }: {
     href: string;
     children: React.ReactNode;
     className?: string;
-    [key: string]: unknown;
   }) => (
     <a href={href} className={className}>
       {children}
@@ -41,10 +39,7 @@ vi.mock('next/image', () => ({
   default: ({
     src,
     alt,
-    fill,
     className,
-    sizes,
-    ...rest
   }: {
     src: string;
     alt: string;
@@ -53,6 +48,7 @@ vi.mock('next/image', () => ({
     sizes?: string;
     [key: string]: unknown;
   }) => (
+    // eslint-disable-next-line @next/next/no-img-element
     <img src={src} alt={alt} className={className} data-testid="building-image" />
   ),
 }));

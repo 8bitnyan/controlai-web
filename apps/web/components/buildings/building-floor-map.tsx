@@ -4,9 +4,8 @@
  * BuildingFloorMap
  *
  * Renders the building image as a backdrop with absolutely-positioned,
- * draggable floor pins. Pinning uses percent coordinates (pinX/pinY) via
- * pctToPx/pxToPct — exactly the same approach as device placement in the
- * floor-plan editor.
+ * draggable floor pins. Pinning uses percent coordinates (pinX/pinY 0–100)
+ * — the same coordinate convention as device placement in the floor-plan editor.
  *
  * - Drag a pin → calls floorPlan.setBuildingPin to persist the new position.
  * - Click a pin → navigates to the floor's editor page.
@@ -17,7 +16,6 @@ import React, { useCallback, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { ImageIcon, Layers } from 'lucide-react';
-import { pctToPx, pxToPct } from '@/lib/floor-plan/coords';
 import { trpc } from '@/lib/trpc/client';
 import { toast } from '@/components/ui/use-toast';
 import { cn } from '@/lib/utils';
@@ -47,7 +45,7 @@ export function BuildingFloorMap({
   orgId,
   siteId,
   projectId,
-  buildingId,
+  buildingId: _buildingId,
   imageUrl,
   imageWidth,
   imageHeight,

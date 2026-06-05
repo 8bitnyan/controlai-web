@@ -35,7 +35,7 @@ vi.mock('@/lib/trpc/client', () => ({
   trpc: {
     floorPlan: {
       setLocation: {
-        useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
+        useMutation: (_opts?: { onSuccess?: () => void }) => ({
           mutate: mockSetLocationMutate,
           get isPending() {
             return mockSetLocationIsPending;
@@ -48,7 +48,7 @@ vi.mock('@/lib/trpc/client', () => ({
     },
     building: {
       setLocation: {
-        useMutation: ({ onSuccess }: { onSuccess?: () => void } = {}) => ({
+        useMutation: (_opts?: { onSuccess?: () => void }) => ({
           mutate: mockBuildingSetLocationMutate,
           isPending: false,
           variables: undefined,
@@ -78,7 +78,6 @@ vi.mock('@/components/ui/button', () => ({
     onClick,
     disabled,
     'aria-label': ariaLabel,
-    ...rest
   }: {
     children: React.ReactNode;
     onClick?: () => void;

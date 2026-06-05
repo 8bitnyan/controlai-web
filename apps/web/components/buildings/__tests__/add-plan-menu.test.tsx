@@ -54,30 +54,61 @@ vi.mock('@/components/floor-plans/floor-plan-uploader', () => ({
 // ─── UI mocks ────────────────────────────────────────────────────────────────
 
 vi.mock('@/components/ui/button', () => ({
-  Button: ({ children, onClick, disabled, type, 'aria-label': ariaLabel, ...rest }: any) => (
+  Button: ({
+    children,
+    onClick,
+    disabled,
+    type,
+    'aria-label': ariaLabel,
+  }: {
+    children: React.ReactNode;
+    onClick?: React.MouseEventHandler<HTMLButtonElement>;
+    disabled?: boolean;
+    type?: 'button' | 'submit' | 'reset';
+    'aria-label'?: string;
+  }) => (
     <button onClick={onClick} disabled={disabled} type={type} aria-label={ariaLabel}>{children}</button>
   ),
 }));
 
 vi.mock('@/components/ui/dropdown-menu', () => ({
-  DropdownMenu: ({ children }: any) => <div>{children}</div>,
-  DropdownMenuTrigger: ({ children, asChild }: any) => <div data-testid="dropdown-trigger">{children}</div>,
-  DropdownMenuContent: ({ children }: any) => <div data-testid="dropdown-content">{children}</div>,
-  DropdownMenuItem: ({ children, onClick, className }: any) => (
+  DropdownMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DropdownMenuTrigger: ({ children }: { children: React.ReactNode; asChild?: boolean }) => (
+    <div data-testid="dropdown-trigger">{children}</div>
+  ),
+  DropdownMenuContent: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="dropdown-content">{children}</div>
+  ),
+  DropdownMenuItem: ({ children, onClick, className }: { children: React.ReactNode; onClick?: () => void; className?: string }) => (
     <button data-testid="dropdown-item" onClick={onClick} className={className}>{children}</button>
   ),
 }));
 
 vi.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children, open }: any) => open ? <div data-testid="dialog">{children}</div> : null,
-  DialogContent: ({ children }: any) => <div data-testid="dialog-content">{children}</div>,
-  DialogHeader: ({ children }: any) => <div>{children}</div>,
-  DialogTitle: ({ children }: any) => <h2>{children}</h2>,
-  DialogDescription: ({ children }: any) => <p>{children}</p>,
+  Dialog: ({ children, open }: { children: React.ReactNode; open?: boolean }) =>
+    open ? <div data-testid="dialog">{children}</div> : null,
+  DialogContent: ({ children }: { children: React.ReactNode }) => (
+    <div data-testid="dialog-content">{children}</div>
+  ),
+  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
+  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
 }));
 
 vi.mock('@/components/ui/input', () => ({
-  Input: ({ value, onChange, id, placeholder, disabled, ...rest }: any) => (
+  Input: ({
+    value,
+    onChange,
+    id,
+    placeholder,
+    disabled,
+  }: {
+    value?: string;
+    onChange?: React.ChangeEventHandler<HTMLInputElement>;
+    id?: string;
+    placeholder?: string;
+    disabled?: boolean;
+  }) => (
     <input id={id} value={value} onChange={onChange} placeholder={placeholder} disabled={disabled} />
   ),
 }));

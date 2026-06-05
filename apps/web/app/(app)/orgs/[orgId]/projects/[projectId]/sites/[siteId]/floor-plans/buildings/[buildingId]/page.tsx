@@ -38,12 +38,33 @@ interface Props {
   }>;
 }
 
+/** Shape of a floor returned by building.get (floorPlans include). */
+interface FloorItem {
+  id: string;
+  name: string;
+  pinX: number | null;
+  pinY: number | null;
+  level: number | null;
+}
+
+/** Shape of the building returned by building.get. */
+interface BuildingDetail {
+  id: string;
+  name: string;
+  imageUrl: string | null;
+  imageWidth: number | null;
+  imageHeight: number | null;
+  latitude: number | null;
+  longitude: number | null;
+  floorPlans: FloorItem[];
+}
+
 export default function BuildingDetailPage({ params }: Props) {
   const { orgId, projectId, siteId, buildingId } = React.use(params);
   const router = useRouter();
   const utils = trpc.useUtils();
 
-  const { data: building, isLoading } = trpc.building.get.useQuery({ orgId, buildingId });
+  const { data: rawBuilding, isLoading } = trpc.building.get.useQuery({ orgId, buildingId });
 
   const [addFloorOpen, setAddFloorOpen] = useState(false);
   const [uploadImageOpen, setUploadImageOpen] = useState(false);
@@ -97,7 +118,7 @@ export default function BuildingDetailPage({ params }: Props) {
     utils.building.get.invalidate({ orgId, buildingId });
   }
 
-  if (isLoading || !building) {
+  if (isLoading || !rawBuilding) {
     return (
       <div className="p-6 space-y-4 animate-pulse">
         <div className="h-8 bg-muted rounded w-48" />
@@ -106,7 +127,11 @@ export default function BuildingDetailPage({ params }: Props) {
     );
   }
 
-  const floors = (building as any).floorPlans ?? [];
+  // Cast through unknown to our typed interface — the router returns the full row
+  // via Prisma include; the `AnyPrisma` accessor in the router loses inference but
+  // the shape is correct at runtime.
+  const building = rawBuilding as unknown as BuildingDetail;
+  const floors: FloorItem[] = building.floorPlans ?? [];
   const isPlaced = building.latitude != null && building.longitude != null;
 
   // Build map marker for building location display
@@ -114,8 +139,8 @@ export default function BuildingDetailPage({ params }: Props) {
     isPlaced
       ? {
           id: 'building-pin',
-          lat: (building as any).latitude!,
-          lng: (building as any).longitude!,
+          lat: building.latitude!,
+          lng: building.longitude!,
           content: `<div style="background:#16a34a;color:#fff;border-radius:6px;padding:3px 8px;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.3);">🏢 ${building.name}</div>`,
           title: building.name,
           draggable: false,
@@ -164,8 +189,8 @@ export default function BuildingDetailPage({ params }: Props) {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    setLatInput(String((building as any).latitude ?? ''));
-                    setLngInput(String((building as any).longitude ?? ''));
+                    setLatInput(String(building.latitude ?? ''));
+                    setLngInput(String(building.longitude ?? ''));
                     setSetLocationOpen(true);
                   }}
                   aria-label="Set building location on map"
@@ -198,7 +223,7 @@ export default function BuildingDetailPage({ params }: Props) {
                     Floor Pins
                   </h3>
                   <div className="flex items-center gap-2">
-                    {(building as any).imageUrl ? (
+                    {building.imageUrl ? (
                       <ReplaceBuildingImageButton
                         orgId={orgId}
                         buildingId={buildingId}
@@ -222,22 +247,22 @@ export default function BuildingDetailPage({ params }: Props) {
                   siteId={siteId}
                   projectId={projectId}
                   buildingId={buildingId}
-                  imageUrl={(building as any).imageUrl ?? null}
-                  imageWidth={(building as any).imageWidth ?? null}
-                  imageHeight={(building as any).imageHeight ?? null}
-                  floors={floors.map((fp: any) => ({
+                  imageUrl={building.imageUrl}
+                  imageWidth={building.imageWidth}
+                  imageHeight={building.imageHeight}
+                  floors={floors.map((fp) => ({
                     id: fp.id,
                     name: fp.name,
-                    pinX: fp.pinX ?? null,
-                    pinY: fp.pinY ?? null,
-                    level: fp.level ?? null,
+                    pinX: fp.pinX,
+                    pinY: fp.pinY,
+                    level: fp.level,
                   }))}
                   onPinUpdated={handlePinUpdated}
                   className="min-h-64"
                 />
 
                 {/* No image — upload prompt */}
-                {!(building as any).imageUrl && (
+                {!building.imageUrl && (
                   <Button
                     variant="outline"
                     onClick={() => setUploadImageOpen(true)}
@@ -259,7 +284,7 @@ export default function BuildingDetailPage({ params }: Props) {
                 <div className="h-48 rounded-xl overflow-hidden border border-border bg-muted/10">
                   {isPlaced ? (
                     <NaverMap
-                      center={{ lat: (building as any).latitude!, lng: (building as any).longitude! }}
+                      center={{ lat: building.latitude!, lng: building.longitude! }}
                       zoom={15}
                       markers={buildingMarker ? [buildingMarker] : []}
                       className="h-full w-full"
@@ -268,7 +293,7 @@ export default function BuildingDetailPage({ params }: Props) {
                     <div className="flex flex-col items-center justify-center h-full gap-2 text-muted-foreground">
                       <MapPin className="h-6 w-6 opacity-40" aria-hidden />
                       <p className="text-xs text-center px-4">
-                        No location set. Use "Set Location" to pin this building on the site map.
+                        No location set. Use &quot;Set Location&quot; to pin this building on the site map.
                       </p>
                     </div>
                   )}
@@ -291,7 +316,7 @@ export default function BuildingDetailPage({ params }: Props) {
                   </div>
                 ) : (
                   <ul className="space-y-1" aria-label="Floors of this building">
-                    {floors.map((fp: any) => (
+                    {floors.map((fp) => (
                       <li key={fp.id}>
                         <button
                           type="button"

@@ -24,13 +24,12 @@ vi.mock('next/navigation', () => ({
 // ─── trpc mock ────────────────────────────────────────────────────────────────
 
 const mockSetBuildingPinMutate = vi.fn();
-const mockOnError = vi.fn();
 
 vi.mock('@/lib/trpc/client', () => ({
   trpc: {
     floorPlan: {
       setBuildingPin: {
-        useMutation: ({ onSuccess, onError }: { onSuccess?: () => void; onError?: (err: unknown) => void } = {}) => ({
+        useMutation: (_opts?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => ({
           mutate: mockSetBuildingPinMutate,
           isPending: false,
         }),
@@ -47,7 +46,6 @@ vi.mock('next/image', () => ({
     alt,
     className,
     draggable,
-    ...rest
   }: {
     src: string;
     alt: string;
@@ -55,6 +53,7 @@ vi.mock('next/image', () => ({
     draggable?: boolean;
     [key: string]: unknown;
   }) => (
+    // eslint-disable-next-line @next/next/no-img-element
     <img src={src} alt={alt} className={className} draggable={draggable} data-testid="building-image" />
   ),
 }));

@@ -146,7 +146,7 @@ export function FloorPlanSidebar({
                       )
                     }
                     onRemove={() => handleRemoveBuilding(b)}
-                    removing={setBuildingLocation.isPending && (setBuildingLocation.variables as any)?.buildingId === b.id}
+                    removing={setBuildingLocation.isPending && setBuildingLocation.variables?.buildingId === b.id}
                   />
                 ))}
               </>
@@ -161,7 +161,7 @@ export function FloorPlanSidebar({
                     building={b}
                     canPlace={!!siteCoordinate}
                     onPlace={() => handlePlaceBuilding(b)}
-                    placing={setBuildingLocation.isPending && (setBuildingLocation.variables as any)?.buildingId === b.id}
+                    placing={setBuildingLocation.isPending && setBuildingLocation.variables?.buildingId === b.id}
                     onNavigate={() =>
                       router.push(
                         `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans/buildings/${b.id}`,
