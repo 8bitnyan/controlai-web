@@ -401,14 +401,90 @@ function ProvisionProgressPanel({ progress }: { progress: ProgressLog }) {
 }
 
 // ---------------------------------------------------------------------------
+// Health check indicator
+// ---------------------------------------------------------------------------
+
+interface HealthIndicatorProps {
+  orgId: string;
+  projectId: string;
+  provisionedBrokerId: string;
+  /** Only enabled when the broker status is RUNNING */
+  enabled: boolean;
+}
+
+/**
+ * Polls `provisioning.broker.healthCheck` every 30 s when the broker is RUNNING.
+ * Shows a green dot + latency on success, red dot on failure, and a spinner while
+ * the initial check is in-flight. This gives the operator real-time liveness
+ * confirmation without requiring a full page refresh.
+ */
+function HealthIndicator({ orgId, projectId, provisionedBrokerId, enabled }: HealthIndicatorProps) {
+  const { data: health, isLoading, isError } = trpc.provisioning.broker.healthCheck.useQuery(
+    { orgId, projectId, provisionedBrokerId },
+    {
+      enabled,
+      refetchInterval: enabled ? 30_000 : false,
+      retry: 1,
+    },
+  );
+
+  if (!enabled) return null;
+
+  if (isLoading) {
+    return (
+      <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+        <Icons.Loader2 className="h-2.5 w-2.5 animate-spin" />
+        Checking health…
+      </span>
+    );
+  }
+
+  if (isError || !health?.healthy) {
+    return (
+      <span className="flex items-center gap-1 text-[10px] text-red-600" title="Health check failed">
+        <span className="h-1.5 w-1.5 rounded-full bg-red-500 flex-shrink-0" aria-hidden="true" />
+        Unhealthy
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="flex items-center gap-1 text-[10px] text-green-700"
+      title={health.latencyMs != null ? `Latency: ${health.latencyMs}ms` : 'Health check passed'}
+    >
+      <Icons.CheckCircle className="h-2.5 w-2.5 text-green-600 flex-shrink-0" aria-hidden="true" />
+      Healthy
+      {health.latencyMs != null && (
+        <span className="text-muted-foreground">{health.latencyMs}ms</span>
+      )}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Endpoint details section
 // ---------------------------------------------------------------------------
 
-function EndpointDetails({ broker }: { broker: ProvisionedBroker }) {
+interface EndpointDetailsProps {
+  broker: ProvisionedBroker;
+  orgId: string;
+  projectId: string;
+}
+
+function EndpointDetails({ broker, orgId, projectId }: EndpointDetailsProps) {
   if (!broker.endpointHost) return null;
   return (
-    <div className="rounded border bg-card px-3 py-2 space-y-1">
-      <h4 className="text-[10px] font-semibold uppercase text-muted-foreground">Endpoint</h4>
+    <div className="rounded border bg-card px-3 py-2 space-y-1.5">
+      <div className="flex items-center justify-between">
+        <h4 className="text-[10px] font-semibold uppercase text-muted-foreground">Endpoint</h4>
+        <HealthIndicator
+          orgId={orgId}
+          projectId={projectId}
+          provisionedBrokerId={broker.id}
+          enabled={broker.status === 'RUNNING'}
+        />
+      </div>
       <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
         <span className="text-muted-foreground">Host</span>
         <span className="font-mono truncate">{broker.endpointHost}</span>
@@ -665,8 +741,8 @@ export function BrokerProvisioningPanel({
                   />
                 )}
 
-                {/* Endpoint */}
-                <EndpointDetails broker={boundBroker} />
+                {/* Endpoint + health check indicator */}
+                <EndpointDetails broker={boundBroker} orgId={orgId} projectId={projectId} />
 
                 <Separator />
 
