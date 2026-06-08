@@ -284,6 +284,51 @@ describe('provisioning.broker.provision', () => {
   });
 });
 
+describe('provisioning.broker.get', () => {
+  it('returns the ProvisionedBroker record by ID', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.get({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    expect(prisma.provisionedBroker.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: BROKER_ID } }),
+    );
+    expect(result).toMatchObject({ id: BROKER_ID, orgId: ORG_ID, moduleId: 'mqtt/emqx' });
+  });
+
+  it('returns endpointHost, mqttPort, and mqttsPort so callers can connect', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.get({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    expect(result.endpointHost).toBe('mqtt.example.com');
+    expect(result.mqttPort).toBe(1883);
+    expect(result.mqttsPort).toBe(8883);
+  });
+
+  it('rejects with FORBIDDEN when broker belongs to a different org', async () => {
+    const prisma = makePrisma();
+    prisma.provisionedBroker.findUnique.mockResolvedValueOnce({
+      ...BASE_BROKER_RECORD,
+      orgId: 'other-org',
+    });
+    const caller = makeCallerAs(prisma);
+    await expect(
+      caller.provisioning.broker.get({
+        orgId: ORG_ID,
+        projectId: PROJECT_ID,
+        provisionedBrokerId: BROKER_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
 describe('provisioning.broker.start', () => {
   it('calls module.start() and returns success', async () => {
     const prisma = makePrisma();
@@ -436,5 +481,132 @@ describe('provisioning.broker.deprovision', () => {
         provisionedBrokerId: BROKER_ID,
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Full broker lifecycle round-trip
+// ---------------------------------------------------------------------------
+
+describe('full broker lifecycle round-trip', () => {
+  it('provision → get → start → stop → status → healthCheck → deprovision all use the same recordId', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+
+    // Step 1: Provision — captures recordId
+    const provisionResult = await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+    });
+    const recordId = provisionResult.provisionedBroker?.id;
+    expect(recordId).toBe(BROKER_ID);
+
+    // Step 2: Get — inspect record by returned ID
+    const getResult = await caller.provisioning.broker.get({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(getResult.id).toBe(BROKER_ID);
+    expect(getResult.endpointHost).toBe('mqtt.example.com');
+
+    // Step 3: Start
+    const startResult = await caller.provisioning.broker.start({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(startResult.success).toBe(true);
+    expect(mod.start).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: recordId }),
+    );
+
+    // Step 4: HealthCheck after start
+    const healthResult = await caller.provisioning.broker.healthCheck({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(healthResult.healthy).toBe(true);
+    expect(mod.healthCheck).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: recordId }),
+    );
+
+    // Step 5: Status
+    const statusResult = await caller.provisioning.broker.status({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(statusResult.state).toBe('running');
+
+    // Step 6: Stop
+    const stopResult = await caller.provisioning.broker.stop({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(stopResult.success).toBe(true);
+    expect(mod.stop).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: recordId }),
+    );
+
+    // Step 7: Deprovision
+    const deprovisionResult = await caller.provisioning.broker.deprovision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: recordId!,
+    });
+    expect(deprovisionResult.success).toBe(true);
+    expect(mod.deprovision).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: recordId }),
+    );
+  });
+
+  it('update() operates on the same broker record (ID is stable across update)', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+
+    // update() should call module.update with the same broker ref
+    const updateResult = await caller.provisioning.broker.update({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+      config: { imageTag: '5.11', tlsEnabled: true },
+    });
+
+    // Verify the module was called with the correct ref ID
+    expect(mod.update).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: BROKER_ID }), // same ID — record is stable
+      expect.anything(),
+    );
+    // Return value is the updated ProvisionResult (not a new broker ID)
+    expect(updateResult).toMatchObject({ ecsServiceName: 'emqx-svc' });
+  });
+
+  it('healthCheck can be called immediately after provision (before explicit start)', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+
+    // Simulate calling healthCheck with the recordId from provision, without calling start first
+    const healthResult = await caller.provisioning.broker.healthCheck({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    expect(healthResult.healthy).toBe(true);
+    // Latency should be reported
+    expect(typeof healthResult.latencyMs).toBe('number');
   });
 });

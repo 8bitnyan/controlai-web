@@ -137,6 +137,22 @@ export const provisioningRouter = router({
 
     /**
      * Provision a new broker.
+     *
+     * Returns `{ handles: ProvisionResult, provisionedBroker: ProvisionedBroker | null }`.
+     *
+     * - `handles` — raw cloud resource handles returned by the module (ECS service name, task ARN,
+     *   endpoint host, ports, NLB target group ARN, secret ARN). Includes `handles.recordId` which
+     *   is the same as `provisionedBroker.id`.
+     * - `provisionedBroker` — the full persisted `ProvisionedBroker` row. Callers MUST capture
+     *   `provisionedBroker.id` and use it as `provisionedBrokerId` in all subsequent lifecycle
+     *   calls (start/stop/status/healthCheck/update/deprovision).
+     *
+     * Example:
+     * ```ts
+     * const { provisionedBroker } = await trpc.provisioning.broker.provision({ ... });
+     * const id = provisionedBroker!.id;
+     * await trpc.provisioning.broker.start({ provisionedBrokerId: id, ... });
+     * ```
      */
     provision: ownerAdminProcedure
       .input(
