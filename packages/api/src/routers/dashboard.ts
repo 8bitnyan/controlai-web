@@ -1,47 +1,108 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import type { Prisma } from '@controlai-web/db';
+import type { Prisma, PrismaClient } from '@controlai-web/db';
+import { safeParseWidgetConfig } from '@controlai-web/shared-types';
 import { router, orgProcedure } from '../trpc';
-import { writeAudit } from '../lib/audit-writer';
 
-const legacyBindingSchema = z.object({
-  siteId: z.string().optional(),
-  topic: z.string().optional(),
+// ─── Widget type literals (mirrors WidgetType union) ──────────────────────────
+
+const WIDGET_TYPES = [
+  'sensor-graph',
+  'gauge',
+  'numeric-display',
+  'data-table',
+  'map',
+  'alert-indicator',
+] as const;
+
+// ─── Layout schema ─────────────────────────────────────────────────────────────
+
+const layoutBreakpointSchema = z.object({
+  x: z.number().int().nonnegative(),
+  y: z.number().int().nonnegative(),
+  w: z.number().int().positive(),
+  h: z.number().int().positive(),
+  minW: z.number().int().positive().optional(),
+  minH: z.number().int().positive().optional(),
 });
 
-const bindingV2Schema = z.object({
-  deviceKey: z.string().min(1),
-  metric: z.string().min(1),
+const widgetLayoutSchema = z.object({
+  lg: layoutBreakpointSchema,
+  md: layoutBreakpointSchema.optional(),
 });
 
-const widgetSchema = z
-  .object({
-    id: z.string(),
-    binding: legacyBindingSchema.optional().nullable(),
-    bindingV2: bindingV2Schema.optional().nullable(),
-  })
-  .passthrough();
+// ─── Save input schemas ────────────────────────────────────────────────────────
 
-const topicClientIdRegex = /modules\/[^/]+\/(NBIRTH|NDATA|NDEATH)\/([0-9A-F]{24})$/;
+const saveWidgetSchema = z.object({
+  id: z.string().cuid().optional(),
+  type: z.enum(WIDGET_TYPES),
+  title: z.string(),
+  config: z.unknown(),
+  layout: widgetLayoutSchema,
+  order: z.number().int().nonnegative(),
+});
 
-function parseClientIdFromTopic(topic?: string): string | null {
-  if (!topic) return null;
-  const match = topic.match(topicClientIdRegex);
-  if (match?.[2]) return match[2];
-  const parts = topic.split('/').filter(Boolean);
-  const last = parts.length > 0 ? parts[parts.length - 1] : null;
-  return last ?? null;
+const saveTabSchema = z.object({
+  id: z.string().cuid().optional(),
+  name: z.string().min(1),
+  order: z.number().int().nonnegative(),
+  widgets: z.array(saveWidgetSchema),
+});
+
+// ─── Shared load helper ────────────────────────────────────────────────────────
+
+/** Loads a dashboard with its tabs and widgets. Creates a default 'Overview' tab when none exist. */
+async function loadDashboard(prisma: PrismaClient, siteGroupId: string) {
+  let dashboard = await prisma.dashboard.findUnique({
+    where: { siteId: siteGroupId },
+    include: {
+      tabs: {
+        orderBy: { order: 'asc' },
+        include: {
+          widgets: { orderBy: { order: 'asc' } },
+        },
+      },
+    },
+  });
+
+  if (!dashboard || dashboard.tabs.length === 0) {
+    if (!dashboard) {
+      dashboard = await prisma.dashboard.create({
+        data: { siteId: siteGroupId },
+        include: { tabs: { include: { widgets: true } } },
+      });
+    }
+    const defaultTab = await prisma.dashboardTab.create({
+      data: { dashboardId: dashboard.id, name: 'Overview', order: 0 },
+      include: { widgets: { orderBy: { order: 'asc' } } },
+    });
+    dashboard = { ...dashboard, tabs: [defaultTab] };
+  }
+
+  return {
+    id: dashboard.id,
+    tabs: dashboard.tabs.map((tab) => ({
+      id: tab.id,
+      name: tab.name,
+      order: tab.order,
+      widgets: tab.widgets.map((w) => ({
+        id: w.id,
+        type: w.type,
+        title: w.title,
+        config: w.config,
+        layout: w.layout,
+        order: w.order,
+      })),
+    })),
+  };
 }
 
-function deriveMetricFromTopic(topic?: string): string {
-  if (!topic) return 'value';
-  return topic.includes('/NBIRTH/') ? 'birth' : topic.includes('/NDEATH/') ? 'death' : 'value';
-}
+// ─── Router ───────────────────────────────────────────────────────────────────
 
 export const dashboardRouter = router({
   /**
-   * Load the dashboard layout for a SiteGroup.
-   * Returns null if no dashboard exists yet.
+   * Load the dashboard for a SiteGroup.
+   * Creates a default 'Overview' tab when no dashboard or no tabs exist.
    */
   load: orgProcedure
     .input(z.object({ orgId: z.string().cuid(), siteGroupId: z.string().cuid() }))
@@ -51,78 +112,19 @@ export const dashboardRouter = router({
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
-      const dashboard = await ctx.prisma.dashboard.findUnique({
-        where: { siteId: input.siteGroupId },
-      });
-
-      if (!dashboard) return null;
-
-      const layout = z.array(widgetSchema).safeParse(dashboard.layout);
-      if (!layout.success) return dashboard;
-
-      let changed = false;
-      const migratedWidgets = await Promise.all(
-        layout.data.map(async (widget) => {
-          if (widget.bindingV2 || !widget.binding?.topic) return widget;
-
-          const clientId = parseClientIdFromTopic(widget.binding.topic);
-          if (!clientId) return widget;
-
-          const gateway = await ctx.prisma.gateway.findFirst({
-            where: { siteId: input.siteGroupId, clientId },
-            select: { deviceKey: true },
-          });
-
-          if (!gateway?.deviceKey) return widget;
-
-          changed = true;
-          const newBindingV2 = {
-            deviceKey: gateway.deviceKey,
-            metric: deriveMetricFromTopic(widget.binding.topic),
-          };
-
-          void writeAudit(ctx.prisma, {
-            orgId: ctx.orgId!,
-            userId: ctx.userId,
-            action: 'dashboard.binding-migrated',
-            targetType: 'Dashboard',
-            targetId: dashboard.id,
-            metadata: {
-              widgetId: widget.id,
-              oldBinding: widget.binding,
-              newBindingV2,
-            },
-          });
-
-          return {
-            ...widget,
-            bindingV2: newBindingV2,
-          };
-        }),
-      );
-
-      if (!changed) return dashboard;
-
-      const updated = await ctx.prisma.dashboard.update({
-        where: { id: dashboard.id },
-        data: {
-          layout: migratedWidgets as Prisma.InputJsonValue,
-          updatedAt: new Date(),
-        },
-      });
-
-      return updated;
+      return loadDashboard(ctx.prisma, input.siteGroupId);
     }),
 
   /**
-   * Upsert the dashboard layout for a SiteGroup.
+   * Transactionally persist the full dashboard tab/widget tree for a SiteGroup.
+   * Returns the saved structure (same shape as load).
    */
   save: orgProcedure
     .input(
       z.object({
         orgId: z.string().cuid(),
         siteGroupId: z.string().cuid(),
-        layout: z.array(widgetSchema),
+        tabs: z.array(saveTabSchema),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -131,16 +133,78 @@ export const dashboardRouter = router({
       });
       if (!sg) throw new TRPCError({ code: 'FORBIDDEN' });
 
-      return ctx.prisma.dashboard.upsert({
-        where: { siteId: input.siteGroupId },
-        create: {
-          siteId: input.siteGroupId,
-          layout: input.layout as Prisma.InputJsonValue,
-        },
-        update: {
-          layout: input.layout as Prisma.InputJsonValue,
-          updatedAt: new Date(),
-        },
+      await ctx.prisma.$transaction(async (tx) => {
+        // 1. Upsert dashboard row
+        const dashboard = await tx.dashboard.upsert({
+          where: { siteId: input.siteGroupId },
+          create: { siteId: input.siteGroupId },
+          update: {},
+          select: { id: true },
+        });
+
+        // 2. Delete orphaned tabs (cascades their widgets)
+        const incomingTabIds = input.tabs.flatMap((t) => (t.id ? [t.id] : []));
+        await tx.dashboardTab.deleteMany({
+          where: { dashboardId: dashboard.id, id: { notIn: incomingTabIds } },
+        });
+
+        // 3. Upsert/create each tab and its widgets
+        for (const tab of input.tabs) {
+          let tabId: string;
+
+          if (tab.id) {
+            await tx.dashboardTab.upsert({
+              where: { id: tab.id },
+              create: { id: tab.id, dashboardId: dashboard.id, name: tab.name, order: tab.order },
+              update: { name: tab.name, order: tab.order },
+            });
+            tabId = tab.id;
+          } else {
+            const created = await tx.dashboardTab.create({
+              data: { dashboardId: dashboard.id, name: tab.name, order: tab.order },
+              select: { id: true },
+            });
+            tabId = created.id;
+          }
+
+          // Delete orphaned widgets for this tab
+          const incomingWidgetIds = tab.widgets.flatMap((w) => (w.id ? [w.id] : []));
+          await tx.dashboardWidget.deleteMany({
+            where: { tabId, id: { notIn: incomingWidgetIds } },
+          });
+
+          // Upsert/create each widget
+          for (const widget of tab.widgets) {
+            const validatedConfig = safeParseWidgetConfig(widget.config, widget.type);
+
+            const widgetData = {
+              tabId,
+              type: widget.type,
+              title: widget.title,
+              config: validatedConfig as unknown as Prisma.InputJsonValue,
+              layout: widget.layout as unknown as Prisma.InputJsonValue,
+              order: widget.order,
+            };
+
+            if (widget.id) {
+              await tx.dashboardWidget.upsert({
+                where: { id: widget.id },
+                create: { id: widget.id, ...widgetData },
+                update: {
+                  type: widgetData.type,
+                  title: widgetData.title,
+                  config: widgetData.config,
+                  layout: widgetData.layout,
+                  order: widgetData.order,
+                },
+              });
+            } else {
+              await tx.dashboardWidget.create({ data: widgetData });
+            }
+          }
+        }
       });
+
+      return loadDashboard(ctx.prisma, input.siteGroupId);
     }),
 });

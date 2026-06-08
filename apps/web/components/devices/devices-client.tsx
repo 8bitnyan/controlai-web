@@ -2,7 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Construction } from 'lucide-react';
+import { toast } from 'sonner';
 import { getDeviceType, listDeviceTypes } from '@controlai-web/shared-types';
 import { trpc } from '@/lib/trpc/client';
 import { Badge } from '@/components/ui/badge';
@@ -48,8 +50,45 @@ type ClaimCandidate = {
 };
 
 function ClaimCandidatesPanel({ orgId, siteGroupId }: { orgId: string; siteGroupId: string }) {
+  const router = useRouter();
   const candidatesQuery = trpc.incomingDevice.listClaimCandidates.useQuery({ orgId, siteGroupId });
   const candidates = (candidatesQuery.data ?? []) as ClaimCandidate[];
+
+  const { data: orgs } = trpc.org.list.useQuery();
+  const isSystemAdmin = Boolean(orgs?.find((m) => m.orgId === orgId)?.org.isSystemAdmin);
+
+  const [inferringHwid, setInferringHwid] = useState<string | null>(null);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inferMutation = (trpc.deviceType.inferFromSignal.useMutation as any)() as {
+    mutateAsync: (input: { hwid: string; childIdHex?: string }) => Promise<
+      | { alreadyExists: true; deviceTypeId: string }
+      | { alreadyExists: false; prefill: Record<string, unknown>; known: boolean; needsReview: boolean }
+    >;
+  };
+
+  const handleAddToCatalog = async (hwid: string) => {
+    setInferringHwid(hwid);
+    try {
+      const result = await inferMutation.mutateAsync({ hwid });
+      if (result.alreadyExists) {
+        toast.success('이미 등록된 디바이스 타입이 있습니다.', {
+          description: `Device type ID: ${result.deviceTypeId} — 캔버스에서 노드에 연결하세요.`,
+        });
+      } else {
+        if (!result.known) {
+          toast.info('미식별 신호 — 수동 등록', {
+            description: '알 수 없는 펌웨어 코드입니다. 빌더에서 신호 단위와 범위를 직접 입력하세요.',
+          });
+        }
+        router.push('/admin/device-types/new?prefill=' + encodeURIComponent(JSON.stringify(result.prefill)));
+      }
+    } catch (err) {
+      toast.error('디바이스 타입 등록 실패', { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInferringHwid(null);
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -88,10 +127,19 @@ function ClaimCandidatesPanel({ orgId, siteGroupId }: { orgId: string; siteGroup
                   <td className="px-3 py-2 font-mono text-xs">{c.firmwareTypeCode ?? '—'}</td>
                   <td className="px-3 py-2 text-xs text-muted-foreground">{relativeTime(c.lastSeenAt)}</td>
                   <td className="px-3 py-2 text-right">
-                    {c.source === 'org-discovered' ? (
-                      <span className="text-xs text-muted-foreground">캔버스에서 노드 선택 후 연결하세요</span>
-                    ) : (
+                    {c.source !== 'org-discovered' ? (
                       <span className="text-xs text-muted-foreground">USB 재프로비저닝 필요</span>
+                    ) : isSystemAdmin ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleAddToCatalog(c.hwid)}
+                        disabled={inferringHwid === c.hwid}
+                      >
+                        {inferringHwid === c.hwid ? '추론 중…' : '카탈로그에 추가'}
+                      </Button>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">관리자 검토 필요</span>
                     )}
                   </td>
                 </tr>

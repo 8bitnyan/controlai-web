@@ -1,0 +1,339 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`modules manifests > registers 'modules-control' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 65535,
+      "min": 0,
+    },
+    "rateMs": 1000,
+    "units": "count",
+  },
+  "displayName": "MODULES CONTROL",
+  "firmwareTypeIds": [
+    "MODULES_CONTROL",
+    "DAEJAK_CONTROL",
+  ],
+  "id": "modules-control",
+  "manufacturer": "MODULES",
+  "model": "CONTROL",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#a855f7",
+    "iconRef": "gauge",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-inclino' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 180,
+      "min": -180,
+    },
+    "rateMs": 500,
+    "units": "deg",
+  },
+  "displayName": "MODULES INCLINO",
+  "firmwareTypeIds": [
+    "MODULES_INCLINO",
+    "DAEJAK_INCLINO",
+  ],
+  "id": "modules-inclino",
+  "manufacturer": "MODULES",
+  "model": "INCLINO",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#f59e0b",
+    "iconRef": "gauge",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-main' 1`] = `
+{
+  "category": "gateway",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "displayName": "MODULES MAIN",
+  "firmwareTypeIds": [
+    "MODULES_MAIN",
+    "DAEJAK_MAIN",
+    "DAEJAK_MAIN_V1",
+  ],
+  "id": "modules-main",
+  "manufacturer": "MODULES",
+  "model": "MAIN",
+  "ports": [
+    {
+      "accepts": [
+        "rs485-uplink",
+      ],
+      "direction": "in",
+      "id": "rs485-1",
+      "maxCount": 16,
+      "portType": "rs485-bus",
+      "provides": [],
+    },
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "mqtt-out",
+      "maxCount": 1,
+      "portType": "mqtt-topic",
+      "provides": [
+        "mqtt-stream",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#2563eb",
+    "iconRef": "router",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-motor' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 10000,
+      "min": 0,
+    },
+    "rateMs": 1000,
+    "units": "mm",
+  },
+  "displayName": "MODULES MOTOR",
+  "firmwareTypeIds": [
+    "MODULES_MOTOR",
+    "DAEJAK_MOTOR",
+  ],
+  "id": "modules-motor",
+  "manufacturer": "MODULES",
+  "model": "MOTOR",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#ef4444",
+    "iconRef": "gauge",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-mux' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 100,
+      "min": 0,
+    },
+    "rateMs": 1000,
+    "units": "value",
+  },
+  "displayName": "MODULES MUX",
+  "firmwareTypeIds": [
+    "MODULES_MUX",
+    "DAEJAK_MUX",
+  ],
+  "id": "modules-mux",
+  "manufacturer": "MODULES",
+  "model": "MUX",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#06b6d4",
+    "iconRef": "gauge",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-sensor' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 50,
+      "min": -50,
+    },
+    "rateMs": 100,
+    "units": "mm",
+  },
+  "displayName": "MODULES SENSOR",
+  "firmwareTypeIds": [
+    "MODULES_SENSOR",
+    "DAEJAK_SENSOR",
+  ],
+  "id": "modules-sensor",
+  "manufacturer": "MODULES",
+  "model": "SENSOR",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#22c55e",
+    "iconRef": "gauge",
+  },
+}
+`;
+
+exports[`modules manifests > registers 'modules-vm' 1`] = `
+{
+  "category": "sensor",
+  "constraints": {
+    "minIntervalMs": 100,
+  },
+  "datasheet": {
+    "certifications": [],
+  },
+  "defaultSignal": {
+    "format": "cbor",
+    "range": {
+      "max": 16,
+      "min": 0,
+    },
+    "rateMs": 500,
+    "units": "g",
+  },
+  "displayName": "MODULES VM",
+  "firmwareTypeIds": [
+    "MODULES_VM",
+    "DAEJAK_VM",
+  ],
+  "id": "modules-vm",
+  "manufacturer": "MODULES",
+  "model": "VM",
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "rs485-out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
+  "registrationHints": {
+    "expectedChildTypeIds": [],
+  },
+  "visual": {
+    "accentColor": "#0ea5e9",
+    "iconRef": "gauge",
+  },
+}
+`;

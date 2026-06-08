@@ -1,12 +1,19 @@
 import { DeviceType } from './schema';
 import { __resetCodeRegistryForTests, listDeviceTypesFromCode, registerDeviceType as registerCodeDeviceType } from './code-registry';
 import { assertKnownDeviceType, clearRuntimeRegistry, getDeviceType, injectImplicitPipelinePorts, listDeviceTypes, registerRuntimeDeviceType, seedRuntimeFromCode } from './runtime-registry';
+import { isAdjacentCategory } from './category-adjacency';
 
 export type ConnectionValidationResult =
   | { ok: true }
-  | { ok: false; code: 'UNKNOWN_DEVICE_TYPE' | 'INVALID_CATEGORY_PAIR' | 'PROTOCOL_MISMATCH' | 'CAPACITY_EXCEEDED' | 'TAG_MISMATCH' | 'DIRECTION_MISMATCH'; reason: string };
+  | { ok: false; code: 'UNKNOWN_DEVICE_TYPE' | 'INVALID_CATEGORY_PAIR' | 'PROTOCOL_MISMATCH' | 'CAPACITY_EXCEEDED' | 'DIRECTION_MISMATCH'; reason: string };
 
-function validateConnectionViaTags(input: {
+/**
+ * Validates a canvas connection by CATEGORY ADJACENCY (the hardware pipeline)
+ * plus port direction and capacity. The signal format is uniform across the
+ * pipeline (RS485 sensor↔gateway; uniform format gateway↔ingest regardless of
+ * transport), so per-port protocol/tag matching is intentionally NOT applied.
+ */
+function validateConnectionByCategory(input: {
   sourceId: string;
   sourcePortId?: string;
   sourceCurrentChildren: number;
@@ -20,6 +27,10 @@ function validateConnectionViaTags(input: {
     return { ok: false, code: 'UNKNOWN_DEVICE_TYPE', reason: `Unknown device type in connection: source=${input.sourceId}, target=${input.targetId}` };
   }
 
+  if (!isAdjacentCategory(source.category, target.category)) {
+    return { ok: false, code: 'INVALID_CATEGORY_PAIR', reason: `${source.category} cannot connect to ${target.category}` };
+  }
+
   const directionOk = (sourceDirection: 'in' | 'out' | 'bidir', targetDirection: 'in' | 'out' | 'bidir') =>
     (sourceDirection === 'out' && targetDirection === 'in')
     || (sourceDirection === 'bidir' && ['in', 'out', 'bidir'].includes(targetDirection))
@@ -28,43 +39,34 @@ function validateConnectionViaTags(input: {
   const sourcePorts = input.sourcePortId ? source.ports.filter((p) => p.id === input.sourcePortId) : source.ports;
   const targetPorts = input.targetPortId ? target.ports.filter((p) => p.id === input.targetPortId) : target.ports;
 
-  const canMatch = (sourcePort: DeviceType['ports'][number], targetPort: DeviceType['ports'][number]) => {
-    if (!directionOk(sourcePort.direction, targetPort.direction)) return { ok: false as const, reason: 'direction' };
-    const sourceProvides = sourcePort.provides;
-    const targetAccepts = targetPort.accepts;
-    const hasTagMatch = sourceProvides.includes('*') || targetAccepts.includes('*') || sourceProvides.some((tag) => targetAccepts.includes(tag));
-    if (!hasTagMatch) return { ok: false as const, reason: 'tag' };
-    if (input.sourceCurrentChildren + 1 > sourcePort.maxCount || input.targetCurrentParents + 1 > targetPort.maxCount) return { ok: false as const, reason: 'capacity' };
-    return { ok: true as const };
-  };
-
   if (sourcePorts.length === 0 || targetPorts.length === 0) {
     return { ok: false, code: 'PROTOCOL_MISMATCH', reason: 'Specified source/target port was not found' };
   }
 
+  const canMatch = (sourcePort: DeviceType['ports'][number], targetPort: DeviceType['ports'][number]) => {
+    if (!directionOk(sourcePort.direction, targetPort.direction)) return { ok: false as const, reason: 'direction' };
+    if (input.sourceCurrentChildren + 1 > sourcePort.maxCount || input.targetCurrentParents + 1 > targetPort.maxCount) return { ok: false as const, reason: 'capacity' };
+    return { ok: true as const };
+  };
+
   let sawDirectionMismatch = false;
   let sawCapacityExceeded = false;
-  let sawTagMismatch = false;
   for (const sp of sourcePorts) {
     for (const tp of targetPorts) {
       const result = canMatch(sp, tp);
       if (result.ok) return { ok: true };
       if (result.reason === 'direction') sawDirectionMismatch = true;
       if (result.reason === 'capacity') sawCapacityExceeded = true;
-      if (result.reason === 'tag') sawTagMismatch = true;
     }
   }
 
   if (sawCapacityExceeded) {
     return { ok: false, code: 'CAPACITY_EXCEEDED', reason: 'Port capacity exceeded' };
   }
-  if (sawDirectionMismatch && input.targetPortId) {
+  if (sawDirectionMismatch) {
     return { ok: false, code: 'DIRECTION_MISMATCH', reason: 'Illegal direction pairing' };
   }
-  if (input.targetPortId) {
-    return { ok: false, code: sawTagMismatch ? 'TAG_MISMATCH' : 'PROTOCOL_MISMATCH', reason: 'Target port does not accept source tags/protocols' };
-  }
-  return { ok: false, code: 'INVALID_CATEGORY_PAIR', reason: `No shared tags between ${source.id} and ${target.id}` };
+  return { ok: false, code: 'PROTOCOL_MISMATCH', reason: 'No compatible ports between source and target' };
 }
 
 export function validateConnection(input: {
@@ -75,7 +77,7 @@ export function validateConnection(input: {
   targetPortId?: string;
   targetCurrentParents: number;
 }): ConnectionValidationResult {
-  return validateConnectionViaTags(input);
+  return validateConnectionByCategory(input);
 }
 
 export function registerDeviceType(manifest: unknown): void {
@@ -90,4 +92,4 @@ export function __resetRegistryForTests(): void {
   __resetCodeRegistryForTests();
 }
 
-export { getDeviceType, listDeviceTypes, assertKnownDeviceType, injectImplicitPipelinePorts, seedRuntimeFromCode };
+export { getDeviceType, listDeviceTypes, assertKnownDeviceType, injectImplicitPipelinePorts, seedRuntimeFromCode, registerRuntimeDeviceType };

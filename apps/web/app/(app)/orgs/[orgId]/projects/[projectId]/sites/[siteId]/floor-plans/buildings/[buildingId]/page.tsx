@@ -21,9 +21,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/use-toast';
 import { NaverMapsProvider } from '@/components/providers/navermaps-provider';
+import { SiteLocationPicker, type LocationValue } from '@/components/sites/site-location-picker';
 import { BuildingFloorMap } from '@/components/buildings/building-floor-map';
 import { BuildingUploader } from '@/components/buildings/building-uploader';
 import { ReplaceBuildingImageButton } from '@/components/buildings/replace-building-image-button';
@@ -70,8 +70,7 @@ export default function BuildingDetailPage({ params }: Props) {
   const [addFloorOpen, setAddFloorOpen] = useState(false);
   const [uploadImageOpen, setUploadImageOpen] = useState(false);
   const [setLocationOpen, setSetLocationOpen] = useState(false);
-  const [latInput, setLatInput] = useState('');
-  const [lngInput, setLngInput] = useState('');
+  const [locationValue, setLocationValue] = useState<LocationValue | null>(null);
   const [deleteBuildingOpen, setDeleteBuildingOpen] = useState(false);
   const [floorToDelete, setFloorToDelete] = useState<FloorItem | null>(null);
 
@@ -100,6 +99,15 @@ export default function BuildingDetailPage({ params }: Props) {
     },
   });
 
+  const setBuildingPin = trpc.floorPlan.setBuildingPin.useMutation({
+    onSuccess: () => {
+      utils.building.get.invalidate({ orgId, buildingId });
+    },
+    onError: (err) => {
+      toast({ variant: 'destructive', title: 'Failed to pin floor', description: err.message });
+    },
+  });
+
   const setLocation = trpc.building.setLocation.useMutation({
     onSuccess: () => {
       utils.building.get.invalidate({ orgId, buildingId });
@@ -112,15 +120,13 @@ export default function BuildingDetailPage({ params }: Props) {
     },
   });
 
-  function handleSetLocationSubmit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const lat = parseFloat(latInput);
-    const lng = parseFloat(lngInput);
-    if (isNaN(lat) || isNaN(lng)) {
-      toast({ variant: 'destructive', title: 'Invalid coordinates', description: 'Enter valid numbers.' });
-      return;
-    }
-    setLocation.mutate({ orgId, buildingId, latitude: lat, longitude: lng });
+  function handleSetLocationSubmit() {
+    setLocation.mutate({
+      orgId,
+      buildingId,
+      latitude: locationValue?.latitude ?? null,
+      longitude: locationValue?.longitude ?? null,
+    });
   }
 
   function handleClearLocation() {
@@ -217,8 +223,11 @@ export default function BuildingDetailPage({ params }: Props) {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    setLatInput(String(building.latitude ?? ''));
-                    setLngInput(String(building.longitude ?? ''));
+                    setLocationValue(
+                      building.latitude != null && building.longitude != null
+                        ? { latitude: building.latitude, longitude: building.longitude }
+                        : null,
+                    );
                     setSetLocationOpen(true);
                   }}
                   aria-label="Set building location on map"
@@ -339,7 +348,14 @@ export default function BuildingDetailPage({ params }: Props) {
                 </div>
 
                 {/* Floor list */}
-                <h3 className="text-sm font-semibold">Floors</h3>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  Floors
+                  {floors.filter((f) => f.pinX == null || f.pinY == null).length > 0 && (
+                    <span className="text-xs font-normal text-muted-foreground">
+                      · {floors.filter((f) => f.pinX == null || f.pinY == null).length} unplaced
+                    </span>
+                  )}
+                </h3>
                 {floors.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 py-8 text-center text-muted-foreground border-2 border-dashed rounded-xl">
                     <Building2 className="h-8 w-8 opacity-30" aria-hidden />
@@ -355,46 +371,87 @@ export default function BuildingDetailPage({ params }: Props) {
                   </div>
                 ) : (
                   <ul className="space-y-1" aria-label="Floors of this building">
-                    {floors.map((fp) => (
-                      <li
-                        key={fp.id}
-                        className="flex items-center gap-1 rounded-lg hover:bg-accent transition-colors group"
-                      >
-                        <button
-                          type="button"
-                          className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() =>
-                            router.push(
-                              `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans/${fp.id}`,
-                            )
+                    {floors.map((fp) => {
+                      const isUnplaced = fp.pinX == null || fp.pinY == null;
+                      return (
+                        <li
+                          key={fp.id}
+                          draggable={isUnplaced}
+                          onDragStart={
+                            isUnplaced
+                              ? (e) => {
+                                  e.dataTransfer.setData('application/floor-plan-id', fp.id);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                }
+                              : undefined
                           }
-                          aria-label={`Open floor editor for ${fp.name}`}
+                          aria-label={
+                            isUnplaced
+                              ? `${fp.name} — drag onto building image to place`
+                              : undefined
+                          }
+                          className={`flex items-center gap-1 rounded-lg hover:bg-accent transition-colors group ${isUnplaced ? 'cursor-grab active:cursor-grabbing' : ''}`}
                         >
-                          <Layers className="h-4 w-4 shrink-0 text-muted-foreground/60" aria-hidden />
-                          <div className="flex-1 min-w-0">
-                            <div className="text-sm font-medium truncate">{fp.name}</div>
-                            <div className="text-xs text-muted-foreground">
-                              {fp.pinX != null
-                                ? `Pinned at ${fp.pinX.toFixed(1)}%, ${fp.pinY?.toFixed(1)}%`
-                                : 'Not pinned on building image'}
-                              {fp.level != null && ` · Floor ${fp.level}`}
+                          <button
+                            type="button"
+                            className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2.5 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() =>
+                              router.push(
+                                `/orgs/${orgId}/projects/${projectId}/sites/${siteId}/floor-plans/${fp.id}`,
+                              )
+                            }
+                            aria-label={`Open floor editor for ${fp.name}`}
+                          >
+                            <Layers
+                              className={`h-4 w-4 shrink-0 transition-colors ${isUnplaced ? 'text-amber-500/70 group-hover:text-amber-500' : 'text-muted-foreground/60'}`}
+                              aria-hidden
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="text-sm font-medium truncate">{fp.name}</div>
+                              <div className="text-xs text-muted-foreground">
+                                {fp.pinX != null
+                                  ? `Pinned at ${fp.pinX.toFixed(1)}%, ${fp.pinY?.toFixed(1)}%`
+                                  : 'Drag onto image to place'}
+                                {fp.level != null && ` · Floor ${fp.level}`}
+                              </div>
                             </div>
-                          </div>
-                          <span className="text-xs text-muted-foreground/40 group-hover:text-primary transition-colors">
-                            Open →
-                          </span>
-                        </button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => setFloorToDelete(fp)}
-                          aria-label={`Delete floor ${fp.name}`}
-                          className="mr-1 h-8 w-8 shrink-0 text-muted-foreground/50 hover:text-destructive opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden />
-                        </Button>
-                      </li>
-                    ))}
+                            {!isUnplaced && (
+                              <span className="text-xs text-muted-foreground/40 group-hover:text-primary transition-colors">
+                                Open →
+                              </span>
+                            )}
+                          </button>
+                          {isUnplaced && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() =>
+                                setBuildingPin.mutate({
+                                  orgId,
+                                  floorPlanId: fp.id,
+                                  pinX: 50,
+                                  pinY: 50,
+                                })
+                              }
+                              disabled={setBuildingPin.isPending}
+                              aria-label={`Place ${fp.name} at center of building image`}
+                              className="h-8 w-8 shrink-0 text-muted-foreground/50 hover:text-blue-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                            >
+                              <MapPin className="h-4 w-4" aria-hidden />
+                            </Button>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => setFloorToDelete(fp)}
+                            aria-label={`Delete floor ${fp.name}`}
+                            className="mr-1 h-8 w-8 shrink-0 text-muted-foreground/50 hover:text-destructive opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden />
+                          </Button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>
@@ -440,58 +497,35 @@ export default function BuildingDetailPage({ params }: Props) {
 
       {/* Set location dialog */}
       <Dialog open={setLocationOpen} onOpenChange={setSetLocationOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="max-w-lg">
           <DialogHeader>
             <DialogTitle>Set Building Location</DialogTitle>
             <DialogDescription>
-              Enter the geographic coordinates to place {building.name} on the site map.
+              Click on the map to place {building.name} on the site map.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleSetLocationSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="building-lat" className="text-sm font-medium">
-                  Latitude
-                </label>
-                <Input
-                  id="building-lat"
-                  type="number"
-                  step="any"
-                  placeholder="-90 to 90"
-                  value={latInput}
-                  onChange={(e) => setLatInput(e.target.value)}
-                  disabled={setLocation.isPending}
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="building-lng" className="text-sm font-medium">
-                  Longitude
-                </label>
-                <Input
-                  id="building-lng"
-                  type="number"
-                  step="any"
-                  placeholder="-180 to 180"
-                  value={lngInput}
-                  onChange={(e) => setLngInput(e.target.value)}
-                  disabled={setLocation.isPending}
-                />
-              </div>
-            </div>
-            <div className="flex gap-2 justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setSetLocationOpen(false)}
-                disabled={setLocation.isPending}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" disabled={setLocation.isPending}>
-                {setLocation.isPending ? 'Saving…' : 'Save Location'}
-              </Button>
-            </div>
-          </form>
+          <SiteLocationPicker
+            value={locationValue}
+            onChange={setLocationValue}
+            className="h-64"
+          />
+          <div className="flex gap-2 justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSetLocationOpen(false)}
+              disabled={setLocation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleSetLocationSubmit}
+              disabled={setLocation.isPending}
+            >
+              {setLocation.isPending ? 'Saving…' : 'Save Location'}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

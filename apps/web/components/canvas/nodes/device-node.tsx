@@ -5,7 +5,7 @@ import React from 'react';
 import { Handle, NodeResizer, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react';
 import * as Icons from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getDeviceType, type BrokerData, type NodeData, type NodeType } from '@controlai-web/shared-types';
+import { getDeviceType, INFRA_CATEGORIES, type BrokerData, type DeviceType, type NodeData, type NodeType } from '@controlai-web/shared-types';
 import { StatusDot } from './status-dot';
 import { NodeConfigDialog } from './node-config-dialog';
 import { NodeDetailDialog } from './node-detail-dialog';
@@ -51,6 +51,25 @@ function collectPortTags(port: { provides?: string[]; accepts?: string[] } | und
   return Array.from(new Set(merged));
 }
 
+/**
+ * Sentinel manifest used when device type resolution completely fails (no override,
+ * no DB row, no local registry entry). Category 'monitoring' is an infra category
+ * (never physical/sensor-like) so the node never masquerades as an unregistered board.
+ */
+const UNKNOWN_MANIFEST: DeviceType = {
+  id: 'core-unknown',
+  displayName: 'Unknown Device',
+  manufacturer: 'Unknown',
+  model: 'Unknown',
+  category: 'monitoring',
+  firmwareTypeIds: [],
+  ports: [],
+  datasheet: { certifications: [] },
+  visual: { iconRef: 'HelpCircle', accentColor: '#9ca3af' },
+  registrationHints: { expectedChildTypeIds: [] },
+  constraints: { minIntervalMs: 100 },
+};
+
 export default function DeviceNode({ id, data: rawData, selected, positionAbsoluteX, positionAbsoluteY }: NodeProps) {
   const data = rawData as NodeData & {
     deviceTypeId?: string;
@@ -60,14 +79,16 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
     adminPreview?: boolean;
   };
   // Resolution: prefer admin live-preview override → DB (source of truth; reflects admin edits) →
-  // local in-process registry (built-ins fallback) → core-generic-sensor last resort.
-  // Some IDs (daejak-main-v1, daejak-vm, etc.) exist in BOTH the code-registry AND the DB; the DB
+  // local in-process registry (built-ins fallback) → UNKNOWN_MANIFEST sentinel last resort.
+  // Some IDs (modules-main-v1, modules-vm, etc.) exist in BOTH the code-registry AND the DB; the DB
   // wins because admins may have edited them. retry:false caps the cost of 404s for built-in IDs
   // that have no DeviceType row yet (one-time per ID per session, then cached).
+  // IMPORTANT: the fallback is UNKNOWN_MANIFEST (category 'monitoring', infra) — NOT core-generic-sensor
+  // — so an unresolved node never masquerades as a physical sensor board.
   const localManifest = getDeviceType(data.deviceTypeId ?? '');
   const deviceTypeQuery = trpc.deviceType.get.useQuery({ id: data.deviceTypeId ?? '' }, { enabled: Boolean(data.deviceTypeId) && !data.manifestOverride, retry: false });
   const remoteManifest = (deviceTypeQuery.data as { manifest?: any } | undefined)?.manifest;
-  const manifest = data.manifestOverride ?? remoteManifest ?? localManifest ?? getDeviceType('core-generic-sensor')!;
+  const manifest = data.manifestOverride ?? remoteManifest ?? localManifest ?? UNKNOWN_MANIFEST;
   const Icon = (Icons[manifest.visual.iconRef as keyof typeof Icons] ?? Icons.Box) as React.ComponentType<{ className?: string }>;
   const [configOpen, setConfigOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -84,10 +105,22 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
       ? device.realUuid?.slice(0, 12) ?? device.deviceKey.slice(0, 8)
       : device.deviceKey.slice(0, 8);
 
-  const isUnregistered = device?.registrationState === 'UNREGISTERED';
-  const isRegistered = device?.registrationState === 'REGISTERED';
-  const [serialOpen, setSerialOpen] = useState(false);
   const isGateway = manifest.category === 'gateway';
+  const isPhysical = manifest.category === 'sensor' || manifest.category === 'gateway';
+  // Infra nodes (broker, ingest, tsdb, monitoring) must never show "Unregistered" — they don't
+  // register like physical boards. Physical sensor/gateway nodes follow normal registration state.
+  const isUnregistered = INFRA_CATEGORIES.has(manifest.category)
+    ? false
+    : device
+      ? device.registrationState === 'UNREGISTERED'
+      : isPhysical;
+  const isRegistered = device?.registrationState === 'REGISTERED';
+  // A simulated device is auto-registered at Apply with a non-hex realUuid prefix ('gw-' for
+  // gateways, 'sim-' for sensors). Real boards always have a fully-hex realUuid. We use the
+  // prefix as the reliable discriminator — never simulationDesired (real boards can have it true).
+  const isSimulated = !!device?.realUuid && (device.realUuid.startsWith('sim-') || device.realUuid.startsWith('gw-'));
+  const showSimCover = isUnregistered || isSimulated;
+  const [serialOpen, setSerialOpen] = useState(false);
   const gatewayByCanvas = trpc.gateway.byCanvasNode.useQuery({ orgId, siteGroupId, canvasNodeId: id }, { enabled: isGateway });
   const pinnedVersion = (data as NodeData & { deviceTypeVersion?: string }).deviceTypeVersion;
   const currentVersion = deviceTypeQuery.data?.version;
@@ -95,9 +128,7 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
 
   // Manifest ports are the LOGICAL schema entries. A port with count=N is expanded into N
   // physical handles `${id}-1`..`${id}-N`. count=1 (or undefined) keeps the original id.
-  // bundleSize annotates how many handles a single edge consumes (visual only here; edge
-  // bundleSize is set on connect by canvas.tsx using the source handle's manifest entry).
-  type RawPort = { id: string; direction: 'in' | 'out' | 'bidir'; portType?: string; provides?: string[]; accepts?: string[]; count?: number; bundleSize?: number };
+  type RawPort = { id: string; direction: 'in' | 'out' | 'bidir'; portType?: string; provides?: string[]; accepts?: string[]; count?: number };
   const rawPorts = (manifest.ports ?? []) as RawPort[];
   type ExpandedPort = RawPort & { handleId: string; instanceIndex: number; total: number };
   const allPorts: ExpandedPort[] = rawPorts.flatMap((p) => {
@@ -120,8 +151,8 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
 
   return (
     <>
-      <div className={cn('relative min-w-[260px] rounded-lg border-2 bg-white pl-16 pr-16 py-3 shadow-sm cursor-pointer', isUnregistered && 'border-dashed border-amber-500', isRegistered && 'border-solid', selected && 'ring-2 ring-offset-1')} style={{ borderColor: isUnregistered ? '#f59e0b' : manifest.visual.accentColor, minHeight: 24 + maxPortRows * 28 }} onClick={() => setDetailOpen(true)} onDoubleClick={() => setDetailOpen(true)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetailOpen(true)}>
-        {isUnregistered && (
+      <div className={cn('relative min-w-[260px] rounded-lg border-2 bg-white pl-16 pr-16 py-3 shadow-sm cursor-pointer', showSimCover && 'border-dashed border-amber-500', !showSimCover && isRegistered && 'border-solid', selected && 'ring-2 ring-offset-1')} style={{ borderColor: showSimCover ? '#f59e0b' : manifest.visual.accentColor, minHeight: 24 + maxPortRows * 28 }} onClick={() => setDetailOpen(true)} onDoubleClick={() => setDetailOpen(true)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setDetailOpen(true)}>
+        {showSimCover && (
           <div className="pointer-events-none absolute inset-0 z-10 rounded-lg" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.10) 0, rgba(245,158,11,0.10) 10px, rgba(0,0,0,0.06) 10px, rgba(0,0,0,0.06) 20px)' }} aria-hidden />
         )}
         <NodeResizer minWidth={220} minHeight={120} isVisible={selected || data?.adminPreview === true} />
@@ -132,14 +163,13 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
         {leftTargets.map((p, i) => {
           const topPct = inCount === 1 ? 50 : ((i + 1) / (inCount + 1)) * 100;
           const tags = collectPortTags(p);
-          const color = getTagColor(tags);
+          // Uniform/category model: untagged ports fall back to the manifest accent color.
+          const color = tags.length > 0 ? getTagColor(tags) : (manifest.visual?.accentColor ?? '#9ca3af');
           const tagSummary = tags.join(', ') || 'untagged';
-          const bundle = (p.bundleSize ?? 1) > 1;
-          const handleSize = bundle ? 14 : 10;
           const label = p.total > 1 ? `${p.id}·${p.instanceIndex}` : p.handleId.replace(/^child-/, '');
           return (
             <React.Fragment key={`tgt-${p.handleId}`}>
-              <Handle id={p.handleId} type="target" position={Position.Left} style={{ top: `${topPct}%`, background: color, width: handleSize, height: handleSize, borderColor: color, borderWidth: bundle ? 2 : 1 }} title={`${p.handleId} accepts: ${tagSummary}${bundle ? ` · bundle×${p.bundleSize}` : ''}`} />
+              <Handle id={p.handleId} type="target" position={Position.Left} style={{ top: `${topPct}%`, background: color, width: 10, height: 10, borderColor: color, borderWidth: 1 }} title={`${p.handleId} accepts: ${tagSummary}`} />
               <span className="absolute pointer-events-none text-[9px] font-medium px-1 rounded bg-white/90 text-foreground border whitespace-nowrap" style={{ top: `calc(${topPct}% - 7px)`, left: 18, maxWidth: 56, overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
             </React.Fragment>
           );
@@ -148,21 +178,21 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
           {isGateway ? <Button size="icon" variant="ghost" className="h-6 w-6" onClick={(e) => { e.stopPropagation(); setSerialOpen(true); }}><Icons.Usb className="h-3.5 w-3.5" /></Button> : <span />}
         </div>
         <div className="flex items-center gap-2">
-          <Icon className={cn('h-4 w-4', isUnregistered && 'opacity-40')} />
+          <Icon className={cn('h-4 w-4', showSimCover && 'opacity-40')} />
           <div>
             <div className="text-xs font-semibold flex items-center gap-1.5">
               <span>{manifest.displayName}</span>
               {hasUpgrade ? <span className="inline-block h-2 w-2 rounded-full bg-orange-500" title={`v${pinnedVersion ?? '0.0'} → v${currentVersion} available`} /> : null}
             </div>
             <div className="text-xs text-muted-foreground truncate max-w-[200px]">{data.label}</div>
+            {showSimCover && (
+              <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.12) 0, rgba(245,158,11,0.12) 4px, transparent 4px, transparent 8px)' }} title={isUnregistered ? 'This board is not registered yet' : 'Simulated device'}>
+                {isUnregistered ? <Icons.Construction className="h-3 w-3" /> : <Icons.FlaskConical className="h-3 w-3" />}
+                <span>{isUnregistered ? 'Unregistered' : 'Simulated'}</span>
+              </div>
+            )}
             {device && (
               <>
-                {device.registrationState === 'UNREGISTERED' && (
-                  <div className="mt-1 inline-flex items-center gap-1 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700" style={{ backgroundImage: 'repeating-linear-gradient(45deg, rgba(245,158,11,0.12) 0, rgba(245,158,11,0.12) 4px, transparent 4px, transparent 8px)' }} title="This board is not registered yet">
-                    <Icons.Construction className="h-3 w-3" />
-                    <span>Unregistered</span>
-                  </div>
-                )}
                 {device.registrationState === 'REGISTERING' && (
                   <div className="mt-1 flex items-center gap-1 text-[10px] text-amber-600">
                     <Icons.Loader2 className="h-3 w-3 animate-spin" />
@@ -194,14 +224,13 @@ export default function DeviceNode({ id, data: rawData, selected, positionAbsolu
         {rightSources.map((p, i) => {
           const topPct = outCount === 1 ? 50 : ((i + 1) / (outCount + 1)) * 100;
           const tags = collectPortTags(p);
-          const color = getTagColor(tags);
+          // Uniform/category model: untagged ports fall back to the manifest accent color.
+          const color = tags.length > 0 ? getTagColor(tags) : (manifest.visual?.accentColor ?? '#9ca3af');
           const tagSummary = tags.join(', ') || 'untagged';
-          const bundle = (p.bundleSize ?? 1) > 1;
-          const handleSize = bundle ? 14 : 10;
           const label = p.total > 1 ? `${p.id}·${p.instanceIndex}` : p.handleId.replace(/^child-/, '');
           return (
             <React.Fragment key={`src-${p.handleId}`}>
-              <Handle id={p.handleId} type="source" position={Position.Right} style={{ top: `${topPct}%`, background: color, width: handleSize, height: handleSize, borderColor: color, borderWidth: bundle ? 2 : 1 }} title={`${p.handleId} provides: ${tagSummary}${bundle ? ` · bundle×${p.bundleSize}` : ''}`} />
+              <Handle id={p.handleId} type="source" position={Position.Right} style={{ top: `${topPct}%`, background: color, width: 10, height: 10, borderColor: color, borderWidth: 1 }} title={`${p.handleId} provides: ${tagSummary}`} />
               <span className="absolute pointer-events-none text-[9px] font-medium px-1 rounded bg-white/90 text-foreground border whitespace-nowrap" style={{ top: `calc(${topPct}% - 7px)`, right: 18, maxWidth: 56, overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'right' }}>{label}</span>
             </React.Fragment>
           );

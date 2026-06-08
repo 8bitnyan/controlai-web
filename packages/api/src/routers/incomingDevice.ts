@@ -5,6 +5,16 @@ import { descendantsOfPool } from '../lib/pool-descendants';
 import { listUnregisteredDevicesInPool } from '../lib/list-unregistered-devices-in-pool';
 import { ownerAdminProcedure, orgProcedure, router } from '../trpc';
 import { listUnclaimedBoards } from './admin';
+import { firmwareToDeviceTypeId } from '../lib/registration-matcher';
+import { upsertPhysicalGatewayForBoard } from '../lib/upsert-physical-gateway';
+
+/**
+ * Resolves a firmware type code to a registered DeviceType id, scanning ALL
+ * categories (not just sensors). Returns null when no registered type matches.
+ */
+function resolveDeviceTypeIdAllCategories(firmwareTypeCode: string): string | null {
+  return firmwareToDeviceTypeId(firmwareTypeCode);
+}
 
 type PrismaLike = Pick<PrismaClient, 'incomingDevice' | 'device' | '$transaction' | 'broker' | 'controlaiInstance'>;
 
@@ -115,20 +125,24 @@ export const incomingDeviceRouter = router({
         hasPayload: boolean;
         /** Raw lastPayloadSnippet — present only for org-discovered candidates with a stored payload */
         payload: unknown | null;
+        /** Resolved device-type id from the firmware code across ALL categories, or null when unregistered */
+        resolvedDeviceTypeId: string | null;
       };
 
       const candidates = new Map<string, ClaimCandidate>();
 
       for (const row of orgRows) {
         const snippet = row.lastPayloadSnippet as Record<string, unknown> | null;
+        const firmwareTypeCode = typeof snippet?.type === 'string' ? snippet.type : undefined;
         candidates.set(row.hwid, {
           hwid: row.hwid,
           source: 'org-discovered',
-          firmwareTypeCode: typeof snippet?.type === 'string' ? snippet.type : undefined,
+          firmwareTypeCode,
           lastSeenAt: row.lastSeenAt,
           lastTopic: row.lastTopic ?? undefined,
           hasPayload: row.lastPayloadSnippet !== null,
           payload: row.lastPayloadSnippet,
+          resolvedDeviceTypeId: firmwareTypeCode ? resolveDeviceTypeIdAllCategories(firmwareTypeCode) : null,
         });
       }
 
@@ -142,6 +156,7 @@ export const incomingDeviceRouter = router({
             lastTopic: undefined,
             hasPayload: false,
             payload: null,
+            resolvedDeviceTypeId: null,
           });
         }
       }
@@ -184,6 +199,7 @@ export const incomingDeviceRouter = router({
             registeredByUserId: ctx.userId,
           },
         });
+        await upsertPhysicalGatewayForBoard(tx, { device, hwid: input.hwid });
 
         if (incoming) {
           await tx.incomingDevice.update({
@@ -219,6 +235,7 @@ export const incomingDeviceRouter = router({
           where: { deviceKey: device.deviceKey },
           data: { realUuid: incoming.hwid, registrationState: 'REGISTERED' },
         });
+        await upsertPhysicalGatewayForBoard(tx, { device, hwid: incoming.hwid });
 
         const updatedIncoming = await tx.incomingDevice.update({
           where: { id: incoming.id },

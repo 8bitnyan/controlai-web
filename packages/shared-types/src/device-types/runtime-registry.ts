@@ -16,6 +16,7 @@ export function injectImplicitPipelinePorts(manifest: DeviceType): DeviceType {
       { id: '_metric_out', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['metric-stream'], accepts: [] },
     ],
     monitoring: [{ id: '_metric_in', direction: 'in', portType: 'mqtt-topic', maxCount: 1, provides: [], accepts: ['metric-stream'] }],
+    sensor: [{ id: '_sensor_out', direction: 'out', portType: 'rs485-bus', maxCount: 1, provides: ['rs485-uplink'], accepts: [] }],
   };
   const implicitPorts = byCategory[manifest.category];
   return implicitPorts ? { ...manifest, ports: implicitPorts } : manifest;

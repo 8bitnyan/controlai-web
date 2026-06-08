@@ -3,6 +3,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NodeDetailDialog } from '../nodes/node-detail-dialog';
 
+// ─── next/navigation mock ─────────────────────────────────────────────────────
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+
 // ─── tRPC mock ────────────────────────────────────────────────────────────────
 
 const invalidateDeviceList = vi.fn();
@@ -12,8 +16,13 @@ const invalidateListForSiteGroup = vi.fn();
 const bindMutate = vi.fn();
 let bindMutationIsPending = false;
 
+const unregisterMutate = vi.fn();
+let unregisterMutationIsPending = false;
+
 const listClaimCandidatesData: unknown[] = [];
 let listClaimCandidatesIsLoading = false;
+
+let capturedUnregisterOpts: { onSuccess?: () => void; onError?: (err: Error) => void } = {};
 
 vi.mock('@/lib/trpc/client', () => ({
   trpc: {
@@ -24,6 +33,9 @@ vi.mock('@/lib/trpc/client', () => ({
         listForSiteGroup: { invalidate: invalidateListForSiteGroup },
       },
     }),
+    org: {
+      list: { useQuery: () => ({ data: [] }) },
+    },
     incomingDevice: {
       listClaimCandidates: {
         useQuery: (_input: unknown, _opts?: unknown) => ({
@@ -39,6 +51,20 @@ vi.mock('@/lib/trpc/client', () => ({
           _opts: opts,
         }),
       },
+    },
+    device: {
+      unregister: {
+        useMutation: (opts: { onSuccess?: () => void; onError?: (err: Error) => void }) => {
+          capturedUnregisterOpts = opts;
+          return {
+            mutate: (...args: unknown[]) => unregisterMutate(...args),
+            isPending: unregisterMutationIsPending,
+          };
+        },
+      },
+    },
+    deviceType: {
+      inferFromSignal: { useMutation: () => ({ mutateAsync: vi.fn(), isPending: false }) },
     },
   },
 }));

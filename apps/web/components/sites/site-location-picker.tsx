@@ -16,14 +16,34 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { useNaverMaps } from '@/components/providers/navermaps-provider';
-import { Loader2, MapPin, X } from 'lucide-react';
+import { Loader2, MapPin, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 
 export interface LocationValue {
   latitude: number;
   longitude: number;
   address?: string | null;
+}
+
+interface GeoSearchResult {
+  address: string;
+  roadAddress: string | null;
+  latitude: number;
+  longitude: number;
+}
+
+/** Forward-geocode an address query via our server-side route. */
+async function searchAddress(query: string): Promise<GeoSearchResult[]> {
+  try {
+    const res = await fetch(`/api/geo/search?query=${encodeURIComponent(query)}`);
+    if (!res.ok) return [];
+    const json = (await res.json()) as { results?: GeoSearchResult[] };
+    return json.results ?? [];
+  } catch {
+    return [];
+  }
 }
 
 interface SiteLocationPickerProps {
@@ -91,6 +111,27 @@ export function SiteLocationPicker({
   const clickListenerRef = useRef<naver.maps.MapEventListener | null>(null);
   const [geocoding, setGeocoding] = useState(false);
 
+  // Address search state
+  const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [results, setResults] = useState<GeoSearchResult[] | null>(null);
+
+  async function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = query.trim();
+    if (!trimmed || searching) return;
+    setSearching(true);
+    const found = await searchAddress(trimmed);
+    setSearching(false);
+    setResults(found);
+  }
+
+  function handleSelectResult(r: GeoSearchResult) {
+    setResults(null);
+    setQuery(r.roadAddress || r.address);
+    onChange({ latitude: r.latitude, longitude: r.longitude, address: r.roadAddress || r.address });
+  }
+
   // ── Init map ────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (status !== 'ready' || !containerRef.current || mapRef.current) return;
@@ -129,6 +170,9 @@ export function SiteLocationPicker({
         const lng = e.coord.lng();
         const latlng = new window.naver!.maps.LatLng(lat, lng);
         const content = buildPinContent(lat, lng);
+
+        // Dismiss any open search results when picking directly on the map
+        setResults(null);
 
         if (markerRef.current) {
           markerRef.current.setPosition(latlng);
@@ -230,10 +274,63 @@ export function SiteLocationPicker({
 
   return (
     <div className={cn('flex flex-col gap-2', className)}>
+      {/* Address search */}
+      <div className="relative">
+        <form onSubmit={handleSearch} className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none"
+              aria-hidden
+            />
+            <Input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search an address (e.g. 서울특별시 강남구 …)"
+              className="pl-8 h-9"
+              aria-label="Search for an address"
+            />
+          </div>
+          <Button type="submit" size="sm" variant="secondary" disabled={searching || !query.trim()}>
+            {searching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : 'Search'}
+          </Button>
+        </form>
+
+        {/* Results dropdown */}
+        {results !== null && (
+          <div className="absolute z-20 mt-1 w-full rounded-lg border bg-popover shadow-md max-h-56 overflow-y-auto">
+            {results.length === 0 ? (
+              <p className="px-3 py-2.5 text-xs text-muted-foreground">
+                No results found. Try a different address, or click the map directly.
+              </p>
+            ) : (
+              <ul role="listbox" aria-label="Address search results">
+                {results.map((r, i) => (
+                  <li key={`${r.latitude},${r.longitude},${i}`}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectResult(r)}
+                      className="w-full text-left px-3 py-2 hover:bg-accent transition-colors focus-visible:outline-none focus-visible:bg-accent"
+                    >
+                      <div className="text-sm font-medium truncate">
+                        {r.roadAddress || r.address}
+                      </div>
+                      {r.roadAddress && r.address !== r.roadAddress && (
+                        <div className="text-xs text-muted-foreground truncate">{r.address}</div>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Map container */}
       <div
         ref={containerRef}
-        className="rounded-lg overflow-hidden border h-64 w-full cursor-crosshair"
+        className="isolate rounded-lg overflow-hidden border h-64 w-full cursor-crosshair"
         aria-label="Click on the map to place the site pin"
         role="application"
       />

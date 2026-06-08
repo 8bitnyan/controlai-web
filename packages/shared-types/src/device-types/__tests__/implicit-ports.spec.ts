@@ -16,6 +16,13 @@ describe('injectImplicitPipelinePorts', () => {
     expect(mon.ports.map((p) => p.id)).toEqual(['_metric_in']);
   });
 
+  it('injects sensor upstream out-port for zero-port sensor', () => {
+    const sensor = injectImplicitPipelinePorts({ ...base, id: 's', category: 'sensor', ports: [], defaultSignal: { rateMs: 1000, format: 'json', units: 'V', range: { min: 0, max: 24 } } } as DeviceType);
+    expect(sensor.ports.map((p) => p.id)).toEqual(['_sensor_out']);
+    expect(sensor.ports[0]?.direction).toBe('out');
+    expect(sensor.ports[0]?.provides).toEqual(['rs485-uplink']);
+  });
+
   it('keeps declared non-empty ports untouched', () => {
     const manifest = injectImplicitPipelinePorts({ ...base, id: 'a', category: 'ingest', ports: [{ id: 'custom', direction: 'in', portType: 'mqtt-topic', maxCount: 1, provides: [], accepts: ['mqtt-stream'] }], defaultSignal: undefined } as DeviceType);
     expect(manifest.ports).toHaveLength(1);

@@ -3,8 +3,8 @@
 /**
  * FloorPlanPlacementDialog
  *
- * Full-screen centered dialog with a large Naver map on the left and a
- * sidebar on the right. Supports two entity types:
+ * Full-screen centered dialog with the pins/placement list on the left and a
+ * large Naver map on the right. Supports two entity types:
  *
  * - **Standalone plans** (no buildingId): draggable from sidebar onto the map
  *   to place; blue pins; drag to reposition; can be removed.
@@ -301,7 +301,7 @@ function PlacementMap({
   return (
     <div
       ref={containerRef}
-      className="h-full w-full rounded-lg overflow-hidden border cursor-crosshair"
+      className="isolate h-full w-full rounded-lg overflow-hidden border cursor-crosshair"
       aria-label="Drop a floor plan here to place it on the map. Building pins (green) can be dragged to reposition."
       role="application"
       onDragOver={handleDragOver}
@@ -367,7 +367,7 @@ function DialogSidebar({
   const totalUnplaced = unplacedFps.length + unplacedBuildings.length;
 
   return (
-    <aside className="w-64 border-l bg-background flex flex-col overflow-hidden" aria-label="Plans and buildings placement list">
+    <aside className="w-64 border-r bg-background flex flex-col overflow-hidden" aria-label="Plans and buildings placement list">
       <div className="px-4 py-3 border-b">
         <h3 className="text-sm font-semibold">Plans &amp; Buildings</h3>
         <p className="text-xs text-muted-foreground mt-0.5">
@@ -595,7 +595,26 @@ export function FloorPlanPlacementDialog({
         </DialogHeader>
 
         <div className="flex h-[70vh]">
-          {/* Map area */}
+          {/* Sidebar (pins list) — left */}
+          <DialogSidebar
+            orgId={orgId}
+            siteId={siteId}
+            projectId={projectId}
+            floorPlans={localFloorPlans}
+            buildings={localBuildings}
+            onRemoveFloorPlan={handleRemoveFloorPlan}
+            onPlaceBuilding={handlePlaceBuilding}
+            onRemoveBuilding={handleRemoveBuilding}
+            onNavigateToBuilding={handleNavigateToBuilding}
+            removingFloorPlanId={
+              setFloorPlanLocation.isPending ? setFloorPlanLocation.variables?.floorPlanId : undefined
+            }
+            removingBuildingId={
+              setBuildingLocation.isPending ? (setBuildingLocation.variables as { buildingId?: string })?.buildingId : undefined
+            }
+          />
+
+          {/* Map area — right */}
           {!siteCoordinate ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-muted/40 text-muted-foreground p-8">
               <MapPin className="h-8 w-8 opacity-50" aria-hidden />
@@ -630,25 +649,6 @@ export function FloorPlanPlacementDialog({
               <MapLegend />
             </div>
           )}
-
-          {/* Sidebar */}
-          <DialogSidebar
-            orgId={orgId}
-            siteId={siteId}
-            projectId={projectId}
-            floorPlans={localFloorPlans}
-            buildings={localBuildings}
-            onRemoveFloorPlan={handleRemoveFloorPlan}
-            onPlaceBuilding={handlePlaceBuilding}
-            onRemoveBuilding={handleRemoveBuilding}
-            onNavigateToBuilding={handleNavigateToBuilding}
-            removingFloorPlanId={
-              setFloorPlanLocation.isPending ? setFloorPlanLocation.variables?.floorPlanId : undefined
-            }
-            removingBuildingId={
-              setBuildingLocation.isPending ? (setBuildingLocation.variables as { buildingId?: string })?.buildingId : undefined
-            }
-          />
         </div>
       </DialogContent>
     </Dialog>

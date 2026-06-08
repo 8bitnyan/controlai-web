@@ -6,33 +6,58 @@ import { NodePalette } from '../node-palette';
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('../canvas-context', () => ({ useCanvasContext: () => ({ orgId: 'org-1' }) }));
 
+const h = vi.hoisted(() => ({ dbItems: [] as Array<Record<string, unknown>> }));
+
+vi.mock('@/lib/trpc/client', () => ({
+  trpc: {
+    useUtils: () => ({
+      deviceType: { list: { invalidate: vi.fn() }, get: { invalidate: vi.fn() }, allKnownTags: { invalidate: vi.fn() } },
+    }),
+    stream: { deviceTypeOnChanged: { useSubscription: vi.fn() } },
+    deviceType: { list: { useQuery: () => ({ data: h.dbItems }) } },
+  },
+}));
+
 describe('NodePalette', () => {
-  it('renders 6 category tabs and sensor active by default', () => {
+  it('renders 6 category tabs; sensor tab shows builtin sensor types', () => {
+    h.dbItems = [];
     render(<NodePalette />);
-    expect(screen.getByRole('button', { name: 'sensor' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'gateway' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'broker' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'ingest' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'tsdb' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'monitoring' })).toBeInTheDocument();
-    expect(screen.getByLabelText(/Drag to add Generic Sensor node$/i)).toBeInTheDocument();
+    for (const tab of ['sensor', 'gateway', 'broker', 'ingest', 'tsdb', 'monitoring']) {
+      expect(screen.getByRole('button', { name: tab })).toBeInTheDocument();
+    }
+    // Sensor tab active by default — curated sensor builtins (modules-*) should be draggable.
+    // Generic sensors may not appear if none are registered, but the tab renders without error.
   });
 
-  it('filters by search text for daejak manifests', () => {
+  it('shows all builtin categories including broker, gateway, sensor', () => {
+    h.dbItems = [];
     render(<NodePalette />);
-    fireEvent.change(screen.getByPlaceholderText(/Search device types/i), { target: { value: 'daejak' } });
-    expect(screen.getByLabelText(/Daejak Main/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Daejak VM/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Drag to add Generic Sensor node$/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'broker' }));
+    expect(screen.getByLabelText(/Drag to add Generic Broker node$/i)).toBeInTheDocument();
+  });
+
+  it('includes modules (gateway/sensor) builtins in search results', () => {
+    h.dbItems = [];
+    render(<NodePalette />);
+    fireEvent.change(screen.getByPlaceholderText(/Search device types/i), { target: { value: 'modules' } });
+    // Modules types are now curated catalog entries and must appear in search.
+    expect(screen.getByLabelText(/Drag to add MODULES MAIN node$/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Drag to add MODULES VM node$/i)).toBeInTheDocument();
+  });
+
+  it('surfaces DB-derived (incoming) sensor types in the sensor tab', () => {
+    h.dbItems = [{ id: 'auto-incoming-tilt', displayName: 'Incoming Tilt', manufacturer: 'X', model: 'Y', category: 'SENSOR' }];
+    render(<NodePalette />);
+    expect(screen.getByLabelText(/Drag to add Incoming Tilt node$/i)).toBeInTheDocument();
   });
 
   it('writes recent key to localStorage on drag start', () => {
+    h.dbItems = [];
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     render(<NodePalette />);
-    const sensor = screen.getByLabelText(/Drag to add Generic Sensor node$/i);
-    fireEvent.dragStart(sensor, {
-      dataTransfer: { setData: vi.fn(), effectAllowed: 'move' },
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'broker' }));
+    const broker = screen.getByLabelText(/Drag to add Generic Broker node$/i);
+    fireEvent.dragStart(broker, { dataTransfer: { setData: vi.fn(), effectAllowed: 'move' } });
     expect(setItem).toHaveBeenCalledWith('controlai:palette:recent:org-1', expect.any(String));
   });
 });

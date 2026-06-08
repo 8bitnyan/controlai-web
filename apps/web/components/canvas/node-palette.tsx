@@ -21,7 +21,9 @@ export function NodePalette() {
   });
   const [search, setSearch] = useState('');
   const [active, setActive] = useState<(typeof tabs)[number]>('sensor');
-  const builtin = listDeviceTypes();
+  // All code manifests (including gateway and sensor) are part of the curated
+  // catalog and are draggable. DB types are merged in below.
+  const builtin = useMemo(() => listDeviceTypes(), []);
   const dbList = trpc.deviceType.list.useQuery({ take: 100, skip: 0 });
   const all = useMemo(() => {
     const map = new Map<string, ReturnType<typeof listDeviceTypes>[number]>();

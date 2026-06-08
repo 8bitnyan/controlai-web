@@ -22,13 +22,14 @@ const PROVISIONED_BROKER = { id: 'broker-1', siteId: MOCK_SITE_ID, controlaiTena
 /** Broker that has no tenant ID yet (not provisioned). */
 const UNPROVISIONED_BROKER = { id: 'broker-2', siteId: MOCK_SITE_ID, controlaiTenantId: null };
 
-function makeCaller(brokerRow: object | null) {
+function makeCaller(brokerRow: object | null, devices: object[] = []) {
   return telemetryRouter.createCaller({
     prisma: {
       organizationMember: {
         findUnique: vi.fn().mockResolvedValue({ userId: 'user-1', orgId: MOCK_ORG_ID }),
       },
       broker: { findFirst: vi.fn().mockResolvedValue(brokerRow) },
+      device: { findMany: vi.fn().mockResolvedValue(devices) },
     },
     orgId: MOCK_ORG_ID,
     userId: 'user-1',

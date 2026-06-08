@@ -124,6 +124,76 @@ describe('DeviceNode — registration state', () => {
     expect(container.querySelector('.border-solid')).toBeTruthy();
     expect(screen.getByText('uuid')).toBeInTheDocument();
   });
+
+  it('shows Unregistered badge immediately for a fresh sensor node (no device row)', () => {
+    // category: 'sensor' is the default in the shared-types mock above
+    getDeviceByCanvasNodeId.mockReturnValue(undefined);
+    const { container } = render(<DeviceNode {...makeNodeProps()} />);
+    expect(container.querySelector('.border-dashed')).toBeTruthy();
+    expect(screen.getByText('Unregistered')).toBeInTheDocument();
+  });
+
+  it('shows no Unregistered badge for a fresh infra node (no device row)', () => {
+    // Use manifestOverride to simulate a broker (infra) category node
+    getDeviceByCanvasNodeId.mockReturnValue(undefined);
+    const brokerManifest = { visual: { iconRef: 'Box', accentColor: '#000' }, category: 'broker', displayName: 'Broker', ports: [] };
+    render(<DeviceNode {...makeNodeProps({ data: { label: 'n', manifestOverride: brokerManifest } })} />);
+    expect(screen.queryByText('Unregistered')).not.toBeInTheDocument();
+  });
+});
+
+// ─── Simulated device cover tests ────────────────────────────────────────────
+
+describe('DeviceNode — simulated device cover', () => {
+  it('shows cover + "Simulated" badge for REGISTERED gateway device (gw- prefix)', () => {
+    getDeviceByCanvasNodeId.mockReturnValue({
+      registrationState: 'REGISTERED',
+      deviceKey: 'dev1',
+      realUuid: 'gw-5ec93fb6',
+    });
+    const { container } = render(<DeviceNode {...makeNodeProps()} />);
+    expect(container.querySelector('.border-dashed')).toBeTruthy();
+    expect(container.querySelector('.opacity-40')).toBeTruthy();
+    expect(screen.getByText('Simulated')).toBeInTheDocument();
+    expect(screen.queryByText('Unregistered')).not.toBeInTheDocument();
+  });
+
+  it('shows cover + "Simulated" badge for REGISTERED sensor device (sim- prefix)', () => {
+    getDeviceByCanvasNodeId.mockReturnValue({
+      registrationState: 'REGISTERED',
+      deviceKey: 'dev2',
+      realUuid: 'sim-0523a6fa',
+    });
+    const { container } = render(<DeviceNode {...makeNodeProps()} />);
+    expect(container.querySelector('.border-dashed')).toBeTruthy();
+    expect(container.querySelector('.opacity-40')).toBeTruthy();
+    expect(screen.getByText('Simulated')).toBeInTheDocument();
+    expect(screen.queryByText('Unregistered')).not.toBeInTheDocument();
+  });
+
+  it('shows NO cover for REGISTERED real board with hex realUuid', () => {
+    getDeviceByCanvasNodeId.mockReturnValue({
+      registrationState: 'REGISTERED',
+      deviceKey: 'dev3',
+      realUuid: '2E0042001351353230363438',
+    });
+    const { container } = render(<DeviceNode {...makeNodeProps()} />);
+    expect(container.querySelector('.border-dashed')).toBeFalsy();
+    expect(container.querySelector('.opacity-40')).toBeFalsy();
+    expect(screen.queryByText('Simulated')).not.toBeInTheDocument();
+    expect(screen.queryByText('Unregistered')).not.toBeInTheDocument();
+  });
+
+  it('shows "Unregistered" badge (not "Simulated") for UNREGISTERED device', () => {
+    getDeviceByCanvasNodeId.mockReturnValue({
+      registrationState: 'UNREGISTERED',
+      deviceKey: 'dev4',
+    });
+    const { container } = render(<DeviceNode {...makeNodeProps()} />);
+    expect(container.querySelector('.border-dashed')).toBeTruthy();
+    expect(screen.getByText('Unregistered')).toBeInTheDocument();
+    expect(screen.queryByText('Simulated')).not.toBeInTheDocument();
+  });
 });
 
 // ─── Live-telemetry integration tests ────────────────────────────────────────

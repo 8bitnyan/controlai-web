@@ -343,11 +343,41 @@ model NodeConfig {
 model Dashboard {
   id        String   @id @default(cuid())
   siteId    String   @unique @map("siteGroupId")
-  layout    Json     @default("[]") // react-grid-layout Layout[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  site Site          @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  tabs DashboardTab[]
+}
+
+model DashboardTab {
+  id          String   @id @default(cuid())
+  dashboardId String
+  name        String
+  order       Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  dashboard Dashboard        @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  widgets   DashboardWidget[]
+
+  @@index([dashboardId])
+}
+
+model DashboardWidget {
+  id        String   @id @default(cuid())
+  tabId     String
+  type      String
+  title     String
+  config    Json
+  layout    Json
+  order     Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tab DashboardTab @relation(fields: [tabId], references: [id], onDelete: Cascade)
+
+  @@index([tabId])
 }
 
 model ApplyRun {
@@ -390,6 +420,8 @@ enum DeviceTypeSource {
   BUILTIN
   ADMIN_EDITED
   CUSTOM
+  FIRMWARE_DECLARED
+  DRAFT
 }
 
 enum DeviceTypeCategory {
@@ -415,6 +447,7 @@ model DeviceType {
   createdByUser   User?              @relation("DeviceTypeCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
+  firmwareSigHash String?            @unique
   versions        DeviceTypeVersion[]
 
   @@index([tags], type: Gin)

@@ -39,10 +39,15 @@ The `Device.registrationState` enum has four values (`UNREGISTERED`, `REGISTERIN
 - `UNREGISTERED → REGISTERING` (only via spec 3's registration initiator)
 - `REGISTERING → REGISTERED` (only via spec 3's registration commit)
 - `REGISTERING → UNREGISTERED` (registration abort or timeout)
-- `UNREGISTERED → ORPHANED` (via `device.delete` while unregistered AND user chose soft-archive instead of hard delete)
-- `REGISTERED → ORPHANED` (via `device.delete` on a registered device)
+- `UNREGISTERED → REGISTERED` (atomic live-discovery binding via `incomingDevice.assignToNode` from the canvas, or the admin `incomingDevice.link` path)
+- `REGISTERED → UNREGISTERED` (only via `device.unregister`; a logical, DB-only release that keeps the canvas node and returns any linked board to the registration pool)
+- `REGISTERING → ORPHANED` / `REGISTERED → ORPHANED` (only via the gateway registration-rejection path `gateway.commitRegistration`; NOT via `device.delete`)
 
-`device.update` SHALL refuse any patch that attempts to set `registrationState` directly; the field is mutated exclusively through `device.create`, `device.delete`, and spec 3's procedures.
+`device.delete` (and the `nodeConfig.save` removed-node path that calls the same internal helper) SHALL NOT transition a device to `ORPHANED`. Regardless of prior state, `device.delete` SHALL physically delete the `Device` row after releasing any linked board (see "Node deletion SHALL release the linked board back to the registration list"). The `ORPHANED` state is reachable only through gateway registration rejection, and an `ORPHANED` row is recovered exclusively through `incomingDevice.resetOrphanedBinding`.
+
+`device.unregister` SHALL revert a `REGISTERED` device to `UNREGISTERED` within a single transaction: it nulls `realUuid`, `registeredAt`, and `registeredByUserId`, releases any linked `IncomingDevice` back to `status = NEW` with `linkedDeviceId = null`, and preserves the `Device` row (its immutable `deviceKey` and canvas node remain intact). It is the logical inverse of the `UNREGISTERED → REGISTERED` binding. `device.unregister` SHALL reject any device whose `registrationState` is not `REGISTERED`.
+
+`device.update` SHALL refuse any patch that attempts to set `registrationState` directly; the field is mutated exclusively through `device.create`, `device.delete`, `device.unregister`, and spec 3's procedures.
 
 #### Scenario: device.update rejects direct registrationState changes
 
@@ -50,22 +55,50 @@ The `Device.registrationState` enum has four values (`UNREGISTERED`, `REGISTERIN
 - **THEN** Zod validation SHALL strip the field (it is not part of the patch schema)
 - **AND** the `Device` row SHALL be unchanged
 
-#### Scenario: device.delete soft-archives a REGISTERED device
+#### Scenario: device.delete hard-deletes a REGISTERED device and releases its board
 
-- **GIVEN** a Device row in state `REGISTERED`
+- **GIVEN** a Device row in state `REGISTERED` with a linked `IncomingDevice` (`status = LINKED`, `linkedDeviceId = deviceKey`)
 - **WHEN** `device.delete({ deviceKey })` is invoked
-- **THEN** the row SHALL be UPDATED to `registrationState = 'ORPHANED'`
-- **AND** the row SHALL NOT be physically deleted
-- **AND** an `AuditLog` row SHALL be written with action `device.soft-archive` and metadata containing the prior `realUuid`
+- **THEN** within a single transaction the linked `IncomingDevice` SHALL be set to `status = 'NEW'` with `linkedDeviceId = null`
+- **AND** the `Device` row SHALL be physically deleted from the database
+- **AND** no row SHALL be left in state `ORPHANED` as a result of this deletion
+- **AND** an `AuditLog` row SHALL be written with action `device.delete-released` and metadata containing the prior `realUuid` and the released `IncomingDevice` `hwid`
 
 #### Scenario: device.delete hard-deletes an UNREGISTERED device
 
-- **GIVEN** a Device row in state `UNREGISTERED`
+- **GIVEN** a Device row in state `UNREGISTERED` with no linked `IncomingDevice`
 - **WHEN** `device.delete({ deviceKey })` is invoked
 - **THEN** the row SHALL be physically deleted from the database
-- **AND** an `AuditLog` row SHALL be written with action `device.hard-delete`
+- **AND** an `AuditLog` row SHALL be written with action `device.delete-hard`
 
----
+#### Scenario: Deleting a device with a stray linked board still releases it
+
+- **GIVEN** a Device row in state `UNREGISTERED` that nonetheless has a linked `IncomingDevice` (`status = LINKED`)
+- **WHEN** `device.delete({ deviceKey })` is invoked
+- **THEN** the linked `IncomingDevice` SHALL be set to `status = 'NEW'` with `linkedDeviceId = null`
+- **AND** the `Device` row SHALL be physically deleted
+
+#### Scenario: device.unregister reverts a REGISTERED device and releases its board
+
+- **GIVEN** a Device row in state `REGISTERED` with `realUuid` set and a linked `IncomingDevice` (`status = LINKED`, `linkedDeviceId = deviceKey`)
+- **WHEN** `device.unregister({ deviceKey })` is invoked
+- **THEN** within a single transaction the linked `IncomingDevice` SHALL be set to `status = 'NEW'` with `linkedDeviceId = null`
+- **AND** the `Device` row SHALL be UPDATED to `registrationState = 'UNREGISTERED'`, `realUuid = null`, `registeredAt = null`, `registeredByUserId = null`
+- **AND** the `Device` row SHALL NOT be physically deleted and its `deviceKey` SHALL be unchanged
+- **AND** an `AuditLog` row SHALL be written with action `device.unregister-released` and metadata containing the prior `realUuid` and the released `IncomingDevice` `hwid`
+
+#### Scenario: device.unregister with no linked board still reverts the device
+
+- **GIVEN** a Device row in state `REGISTERED` with no linked `IncomingDevice`
+- **WHEN** `device.unregister({ deviceKey })` is invoked
+- **THEN** the `Device` row SHALL be reverted to `UNREGISTERED` with `realUuid`, `registeredAt`, and `registeredByUserId` nulled
+- **AND** an `AuditLog` row SHALL be written with action `device.unregister`
+
+#### Scenario: device.unregister rejects a non-registered device
+
+- **WHEN** `device.unregister({ deviceKey })` is invoked for a Device whose `registrationState` is not `REGISTERED` (e.g. `UNREGISTERED` or `ORPHANED`)
+- **THEN** the procedure SHALL throw `TRPCError({ code: 'CONFLICT' })`
+- **AND** no `Device` or `IncomingDevice` rows SHALL be modified
 
 ### Requirement: Config edits SHALL be blocked once a device is registered
 
@@ -210,4 +243,113 @@ A registered device's `deviceKey` SHALL NOT change (see the `device_key` immutab
 - **THEN** the widget SHALL be returned with `bindingV2 = null`
 - **AND** the client SHALL render a "Binding migration needed — click to fix" overlay
 - **AND** clicking the overlay SHALL open the binding-picker dialog seeded with the failed legacy values
+
+### Requirement: Create a device-type from an unrecognized signal in the claim flow
+
+The canvas claim/node-detail surface SHALL let a system admin turn an incoming candidate whose firmware code resolves to no registered device-type into a reusable device-type, by inferring a draft and handing it to the device-type editor pre-filled. The action SHALL be hidden for users without the system-admin role and for candidates whose firmware already resolves to a registered type.
+
+#### Scenario: Action offered for unknown firmware
+
+- **WHEN** a system admin views a claim candidate whose stored payload carries a firmware code that resolves to no registered device-type
+- **THEN** a "Create device-type from signal" action SHALL be available on that candidate
+
+#### Scenario: Action hidden for known firmware or non-admins
+
+- **WHEN** the candidate's firmware already resolves to a registered device-type, OR the current user is not a system admin
+- **THEN** the "Create device-type from signal" action SHALL NOT be shown
+
+#### Scenario: New firmware redirects to the pre-filled editor
+
+- **WHEN** a system admin triggers the action and inference reports the firmware is not yet registered
+- **THEN** the user SHALL be navigated to the new-device-type editor pre-filled with the inferred manifest, leaving the canvas open
+
+#### Scenario: Already-registered firmware surfaces the existing type
+
+- **WHEN** a system admin triggers the action and inference reports the firmware already maps to an existing device-type
+- **THEN** the UI SHALL inform the user that the type already exists and SHALL offer to use/migrate to that existing type instead of opening the editor
+
+#### Scenario: Saved type makes future signals resolve
+
+- **WHEN** the admin saves the pre-filled draft and the same firmware code later arrives in a signal
+- **THEN** the canvas SHALL resolve that signal to the newly created device-type rather than producing an orphan or dropping the child
+
+### Requirement: Node deletion SHALL release the linked board back to the registration list
+
+When a canvas node is deleted, the backing `Device` is removed through `deleteDeviceInternal`. If that `Device` has a linked discovered board (`IncomingDevice` with `linkedDeviceId = deviceKey`), the system SHALL return that board to the registration candidate pool by setting its `status = 'NEW'` and `linkedDeviceId = null`, so the same physical board re-appears in `incomingDevice.listClaimCandidates` and `incomingDevice.listMatchesForNode` and can be registered again from a new node without any manual reset step. The board's identity (`hwid`) SHALL remain the source of truth; the deleted `Device.realUuid` SHALL NOT be preserved on any row.
+
+#### Scenario: Released board re-appears as a NEW candidate
+
+- **GIVEN** a `REGISTERED` `Device` bound to a node, with a linked `IncomingDevice` (`status = LINKED`) in the site group's broker pool
+- **WHEN** the node is deleted and `nodeConfig.save` processes the removed node
+- **THEN** the `IncomingDevice` SHALL have `status = 'NEW'` and `linkedDeviceId = null`
+- **AND** a subsequent `incomingDevice.listClaimCandidates` for that site group SHALL include the board
+- **AND** the original `Device` row SHALL no longer exist
+
+#### Scenario: New node can re-register the released board
+
+- **GIVEN** a board released to `status = 'NEW'` after its original node was deleted
+- **WHEN** an operator creates a new `UNREGISTERED` node of the matching device type and assigns the board via `incomingDevice.assignToNode`
+- **THEN** the assignment SHALL succeed and the new `Device` SHALL become `REGISTERED` with `realUuid = IncomingDevice.hwid`
+
+### Requirement: Deleting a parent node SHALL preserve RS-485 child devices
+
+Deleting a node whose `Device` is the RS-485 parent of one or more child devices SHALL NOT delete the child `Device` rows. The hard-delete of the parent SHALL only sever the parent association by nulling each child's `parentDeviceKey` (via the existing `onDelete: SetNull` foreign key). Each child SHALL retain its own `registrationState`, `realUuid`, and linked `IncomingDevice` unchanged.
+
+#### Scenario: Children survive parent deletion with registration intact
+
+- **GIVEN** a `REGISTERED` parent `Device` and two child `Device` rows whose `parentDeviceKey` references the parent, each `REGISTERED` with its own `realUuid`
+- **WHEN** the parent node is deleted
+- **THEN** the parent `Device` row SHALL be physically deleted
+- **AND** both child `Device` rows SHALL still exist
+- **AND** each child SHALL have `parentDeviceKey = null`
+- **AND** each child's `registrationState`, `realUuid`, and linked `IncomingDevice` SHALL be unchanged
+
+### Requirement: Canvas SHALL confirm node deletion with a Dialog stating released devices
+
+The pipeline canvas SHALL confirm node deletion using the application's Radix `Dialog` component (not a native `window.confirm`). Before deletion proceeds, the system SHALL count the selected nodes whose backing device is not `UNREGISTERED` (using `getDeviceByCanvasNodeId`). When that count is greater than zero, the dialog SHALL state how many registered devices will be released back to the registration list. Confirming SHALL proceed with deletion; cancelling SHALL make no change.
+
+#### Scenario: Deleting registered nodes warns about released boards
+
+- **GIVEN** a canvas selection containing 2 nodes whose devices are `REGISTERED` and 1 node that is `UNREGISTERED`
+- **WHEN** the operator triggers delete
+- **THEN** a `Dialog` SHALL open stating that 2 registered devices will be released back to the registration list
+- **AND** confirming SHALL delete the selected nodes
+- **AND** cancelling SHALL leave all nodes in place
+
+#### Scenario: Deleting only unregistered nodes shows a plain confirmation
+
+- **GIVEN** a canvas selection containing only `UNREGISTERED` nodes
+- **WHEN** the operator triggers delete
+- **THEN** a `Dialog` SHALL open with a plain delete confirmation and no released-device warning
+- **AND** confirming SHALL delete the selected nodes
+
+### Requirement: Canvas SHALL offer an unregister action for registered nodes
+
+The canvas Node Detail dialog SHALL let an org member reverse a node's registration without deleting the node, via a `REGISTERED`-only "등록 해제" affordance backed by `device.unregister`. The action SHALL be rendered only when the node's backing `Device` is `REGISTERED` and org/siteGroup/deviceKey context is present. Confirming SHALL call `device.unregister`, then invalidate the `device.list`, `incomingDevice.listClaimCandidates`, and `incomingDevice.listForSiteGroup` queries so the reverted node and re-published board appear immediately.
+
+#### Scenario: Unregister section shown only for registered nodes
+
+- **GIVEN** a canvas Node Detail dialog opened with org/siteGroup/deviceKey context
+- **WHEN** the node's Device is `REGISTERED`
+- **THEN** a destructive-styled "등록 해제" section with an unregister button SHALL be rendered
+- **AND** when the node's Device is `UNREGISTERED` or `ORPHANED`, that section SHALL NOT be rendered
+
+#### Scenario: Confirming unregister reverts the node and refreshes candidates
+
+- **GIVEN** a `REGISTERED` node's detail dialog with the "등록 해제" section visible
+- **WHEN** the operator clicks the unregister button and the `device.unregister` mutation succeeds
+- **THEN** the client SHALL invalidate `device.list`, `incomingDevice.listClaimCandidates`, and `incomingDevice.listForSiteGroup`
+- **AND** the node SHALL subsequently render as `UNREGISTERED` with the released board available as a connection candidate
+
+### Requirement: A bulk unregister maintenance action SHALL revert all registered devices
+
+A one-time maintenance script SHALL be provided that reverts every `REGISTERED` `Device` across the database to `UNREGISTERED`, applying the same release semantics as `device.unregister` (null `realUuid`/`registeredAt`/`registeredByUserId`, release any linked `IncomingDevice` to `status = NEW` / `linkedDeviceId = null`). The script SHALL be idempotent — re-running when no `REGISTERED` devices remain SHALL be a no-op — and SHALL report the count of devices unregistered and boards released.
+
+#### Scenario: Bulk unregister reverts every registered device
+
+- **GIVEN** a database containing one or more `REGISTERED` Device rows, some with linked `IncomingDevice` boards
+- **WHEN** the bulk unregister script is run
+- **THEN** every such Device SHALL be UPDATED to `registrationState = 'UNREGISTERED'` with `realUuid`, `registeredAt`, and `registeredByUserId` nulled
+- **AND** each linked `IncomingDevice` SHALL be set to `status = 'NEW'` with `linkedDeviceId = null`
+- **AND** a subsequent run SHALL report zero devices to unregister
 

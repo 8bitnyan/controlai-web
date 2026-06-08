@@ -13,7 +13,7 @@ import { CreateSiteGroupSchema, UpdateSiteGroupSchema } from '@controlai-web/sha
 // ─── Zod schema validation tests ──────────────────────────────────────────────
 
 describe('CreateSiteGroupSchema — geo fields', () => {
-  const base = { orgId: 'clxxxx01', projectId: 'clxxxx02', name: 'Factory A' };
+  const base = { orgId: 'clxxxx00001', projectId: 'clxxxx00002', name: 'Factory A' };
 
   it('accepts valid coordinates', () => {
     const result = CreateSiteGroupSchema.safeParse({
@@ -94,7 +94,7 @@ describe('CreateSiteGroupSchema — geo fields', () => {
 });
 
 describe('UpdateSiteGroupSchema — geo fields', () => {
-  const base = { orgId: 'clxxxx01', siteGroupId: 'clxxxx03' };
+  const base = { orgId: 'clxxxx00001', siteGroupId: 'clxxxx00003' };
 
   it('accepts partial update with only latitude and longitude', () => {
     const result = UpdateSiteGroupSchema.safeParse({

@@ -4,9 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { FormProvider, useForm } from 'react-hook-form';
 import { PortSectionsEditor } from '../port-sections-editor';
 
-vi.mock('@/lib/trpc/client', () => ({ trpc: { deviceType: { allKnownTags: { useQuery: () => ({ data: [], isLoading: false }) } } } }));
-vi.mock('@/components/ui/command', () => ({ Command: ({ children }: any) => <div>{children}</div>, CommandList: ({ children }: any) => <div>{children}</div>, CommandItem: ({ children }: any) => <div>{children}</div> }));
-
 function Harness() {
   const form = useForm({ defaultValues: { ports: [] as any[] } });
   return <FormProvider {...form}><PortSectionsEditor /></FormProvider>;

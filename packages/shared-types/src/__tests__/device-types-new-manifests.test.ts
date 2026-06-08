@@ -21,24 +21,27 @@ describe('device type new manifests', () => {
     }
   });
 
-  it('rejects noise meter wiring to out-only sensor-input noise port', () => {
-    const sameDirection = validateConnection({
+  it('rejects sensor→sensor wiring but allows sensor→gateway under the uniform RS485 model', () => {
+    // sensor → sensor is not a valid pipeline hop (category adjacency).
+    const sensorToSensor = validateConnection({
       sourceId: 'core-generic-noise-meter',
       sourceCurrentChildren: 0,
       targetId: 'core-generic-sensor-input',
       targetPortId: 'noise-input',
       targetCurrentParents: 0,
     });
-    expect(sameDirection.ok).toBe(false);
+    expect(sensorToSensor.ok).toBe(false);
 
-    const rejected = validateConnection({
+    // sensor → gateway is always valid now (all sensor↔gateway links are RS485);
+    // no per-port protocol/tag gate.
+    const sensorToGateway = validateConnection({
       sourceId: 'core-generic-noise-meter',
       sourceCurrentChildren: 0,
       targetId: 'core-generic-main-gateway',
       targetPortId: 'rs485-1',
       targetCurrentParents: 0,
     });
-    expect(rejected.ok).toBe(false);
+    expect(sensorToGateway.ok).toBe(true);
   });
 
   it('allows gateway parenting and rejects out-to-out self-targeting', () => {

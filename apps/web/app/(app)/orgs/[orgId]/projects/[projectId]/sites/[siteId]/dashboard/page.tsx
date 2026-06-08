@@ -25,24 +25,17 @@ export default async function DashboardPage({ params }: Props) {
 
   const isReadOnly = membership.role === 'MEMBER';
 
-  // Get Site + related Project + Instance
+  // Verify site exists within this org/project
   const site = await prisma.site.findFirst({
     where: { id: siteId, project: { orgId } },
-    include: {
-      project: { include: { instance: true } },
-    },
   });
   if (!site) redirect(`/orgs/${orgId}/projects/${projectId}`);
-
-  const instanceId = site.project.instanceId;
 
   return (
     <div className="p-6">
       <DashboardGrid
         orgId={orgId}
         siteGroupId={siteId}
-        instanceId={instanceId}
-        siteId={siteId}
         isReadOnly={isReadOnly}
       />
     </div>

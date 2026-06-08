@@ -39,53 +39,85 @@ The Add control is a `DropdownMenu` button labeled "Add" with a `ChevronDown` ic
 - Description: "Upload a standalone floor plan for this site."
 - Embeds `FloorPlanUploader` (existing component)
 
-### 1.3 Content Layout
+### 1.3 Overall Content Layout (Two-Column Split)
 
-Two distinct sections, separated by 8-unit vertical gap (`space-y-8`):
+To scale with dozens of buildings and floors, the grid layout is replaced by a scalable two-column split:
+- **Left Column (Main List):** `flex-1 min-w-0`, vertical scrollable area containing the accordion list of buildings and standalone plans.
+- **Right Column (Minimap Widget):** `w-full lg:w-96 shrink-0` fixed width on desktop. A sticky geo-minimap panel that replaces both the old docked minimap and the right-hand map placement sidebar.
 
-#### Buildings section
-- Section heading: "BUILDINGS" in muted uppercase tracking-wide (`text-sm font-semibold text-muted-foreground uppercase tracking-wide`)
-- **Only shown when buildings exist**
-- Grid: 1 → 2 → 3 → 4 columns at sm / lg / xl breakpoints (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4`)
-- Each building renders as a `BuildingCard` (see §3)
+### 1.4 Vertical List Anatomy & Accordion
 
-#### Plans section (standalone)
-- Section heading: "PLANS" — same styling as Buildings
-- **Only shown when standalone plans exist**
-- Same grid pattern as Buildings
-- Each standalone plan renders as a `FloorPlanThumbnail` (existing component)
-- A `ReplaceFloorPlanImageButton` overlays on hover (top-right corner, `opacity-0 group-hover:opacity-100 transition-opacity`)
+The left column uses list rows separated into two semantic groups: **BUILDINGS** and **PLANS** (standalone).
 
-### 1.4 Empty States
+**Row Visual Structure (Base):**
+- Flex row, `items-center gap-3 p-2 rounded-lg hover:bg-muted/50 border border-transparent hover:border-border transition-colors group relative`.
+- **Thumbnail:** `w-20 h-12 rounded bg-muted/40 overflow-hidden flex-shrink-0 relative border border-border/50`. If an image exists, `<Image fill object-cover>`. If not, centered `Building2` or `Map` icon (`h-5 text-muted-foreground/30`).
+- **Meta block:** `flex-1 min-w-0 flex flex-col justify-center`.
+  - Name: `text-sm font-semibold truncate text-foreground`.
+  - Meta string: `text-xs text-muted-foreground mt-0.5`. 
+    - For buildings: "{N} floors".
+    - For floors/plans: "{N} devices · Last updated {date}". If device count is unavailable, degrade gracefully to "Last updated {date}".
+- **Status/Badge area:** "📍 Placed" badge (`variant="secondary" text-[10px] px-1.5 py-0 h-5`) is rendered inline next to the name or in the meta block.
+- **Hover Actions Container:** `flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity absolute right-2` (see §1.7).
+
+**Building Row (Accordion Header):**
+- Features a chevron toggle (`ChevronRight h-4 w-4 text-muted-foreground transition-transform duration-200`) at the far left edge of the row.
+- `aria-expanded="true"` rotates the chevron `rotate-90`.
+- Clicking the chevron toggles expansion. Clicking the row body navigates to the building detail page.
+- Default state: Collapsed.
+
+**Nested Floor Row (Child):**
+- Rendered below an expanded building row.
+- Indented to show hierarchy: `ml-10 pl-4 border-l-2 border-muted/50`.
+- Slightly smaller thumbnail: `w-16 h-10`.
+- Clicking navigates to the floor plan editor.
+
+**Standalone Plan Row:**
+- Same layout as building rows but no chevron toggle.
+- Rendered in a separate section below all buildings.
+
+### 1.5 Minimap Widget Column
+
+The fixed right column folds in the essential affordances previously split across the docked minimap and the `FloorPlanSidebar`.
+- **Sticky positioning:** `sticky top-6` so it remains visible while scrolling the list.
+- **Container:** `rounded-xl border border-border bg-card flex flex-col overflow-hidden shadow-sm`.
+- **Header:**
+  - Title: "Map Placement" (`text-sm font-semibold p-4 border-b border-border bg-muted/10`).
+  - Summary count: `{placed} placed · {unplaced} unplaced` displayed right-aligned in the header (`text-xs text-muted-foreground`).
+- **Map Area:**
+  - `h-72 relative w-full bg-muted/20`.
+  - Shows building pins (green 🏢) and plan pins (blue 📍).
+  - Hovering a placed row in the left list visually focuses its corresponding pin on the map.
+- **Location CTA:**
+  - If the site has no location coordinate, the map shows a flex-centered placeholder with a `MapPin` icon and a prompt: "Set the site location first to place plans on the map."
+
+### 1.6 List Empty & Loading States
+
+**Loading state:**
+- Render 4-5 skeleton list rows: `w-20 h-12 rounded bg-muted/40` for the thumbnail, `h-4 w-32 bg-muted/40 rounded` for the title, `h-3 w-24 bg-muted/40 rounded` for the meta line. Wrapped in `animate-pulse`.
 
 **Global empty (no buildings AND no plans):**
+- Shown centered in the left column.
 ```
 [MapIcon — h-8 w-8 muted, inside rounded-full bg-muted p-4]
 "No plans yet"  (font-medium text-sm)
 "Add a building or a standalone plan to get started."  (text-sm muted)
 [Add dropdown button — centered]
 ```
-Centered vertically in the content area (`py-24`).
 
-**Loading state:**
-- Pulse skeleton grid matching the expected card aspect-ratio (`aspect-video rounded-lg bg-muted/40 animate-pulse`, 3 cells)
+### 1.7 Hover Actions & Badges
 
-### 1.5 Docked Minimap (geo-placement quick-view)
+To avoid a messy third column, per-item actions are folded into the list row's hover state (`group-hover:opacity-100`).
+- **Action Buttons:** Rendered as `variant="ghost" size="icon" h-8 w-8`.
+- **Place/Remove (MapPin/MapPinOff):** Replaces the sidebar placement buttons. Allows quick placing/removing of the item from the site map.
+- **Replace Image (Image icon):** Standard icon.
+- **Delete (Trash2):** Destructive tint on hover.
+- **Semantics:** All hover buttons must call `e.preventDefault()` and `e.stopPropagation()` to prevent triggering the row's navigation or accordion toggle.
 
-- Position: absolute `bottom-4 left-4`, `w-72 h-52`, `rounded-xl shadow-lg border border-border z-10`
-- Shows **both** building pins (green 🏢) and standalone-plan pins (blue 📍) — see §6
-- When site has no coordinate: placeholder with `MapPin` icon and message "Set the site location first to place plans on the map."
-- Does **not** show floor pins (floors appear only on the building image, not the site geo-map)
+### 1.8 Migration Notes
 
-### 1.6 Geo-Placement Sidebar
-
-- `w-64 border-l bg-background`
-- Header: "Map Placement" + `{placed} placed · {unplaced} unplaced`
-- Two independent sections — **Buildings** (above) and **Plans** (below), each with Placed / Unplaced subsections
-- **Buildings placed row:** `Building2` icon in `text-green-600`, building name, lat/lng in mono, hover shows Remove (X) button
-- **Buildings unplaced row:** `Building2` icon muted, building name in muted text, "No location set" or "Set site location first"; hover shows Place (+) button
-- **Plans rows:** same pattern using `MapPin` icon in blue for placed, muted for unplaced; clicking placed row focuses pin on minimap
-- Empty: MapPin icon + "No plans yet. Add a building or plan to get started."
+- **New Components:** `BuildingListRow`, `FloorListRow`, `PlanListRow` (to construct the list), and `PlansMinimapWidget` (for the right column).
+- **Deprecated/Removed:** `BuildingCard` and `FloorPlanThumbnail` are deprecated for the main plans page grid layout (they may still be used elsewhere if needed). `FloorPlanSidebar` and the floating `FloorPlanGeoMap` (bottom-left) are fully removed in favor of the new `PlansMinimapWidget`.
 
 ---
 
@@ -127,13 +159,24 @@ Column header:
 
 ### 2.4 Floor List (right column, bottom half)
 
-- "Floors" label (`text-sm font-semibold`)
-- **When empty:** dashed border (`border-2 border-dashed rounded-xl`), `Building2 h-8 opacity-30`, "No floors yet", "Add Floor" button (`outline size="sm"`)
+- **Header:** "Floors" (`text-sm font-semibold`). If there are unplaced floors, display the count inline (e.g. "Floors · {N} unplaced" in `text-muted-foreground`).
+- **When empty:** dashed border (`border-2 border-dashed rounded-xl`), `Building2 h-8 opacity-30`, "No floors yet", "Add Floor" button (`outline size="sm"`).
 - **When populated:** `<ul>` with clickable floor rows:
-  - `Layers h-4 text-muted-foreground/60` icon
-  - Floor name (truncated) + pin info ("Pinned at X%, Y%" or "Not pinned on building image") + level ordinal if set
-  - Hover shows "Open →" label in primary color
-  - Keyboard accessible (`focus-visible:ring-2 focus-visible:ring-ring`)
+  - Base Row: Flex container, hover states (`hover:bg-accent`), keyboard accessible (`focus-visible:ring-2`).
+
+**Unplaced Floor Row (Drag Source):**
+- When `pinX` and `pinY` are null, the row acts as the drag source to place the floor on the building image.
+- **Affordance:** HTML5 `draggable={true}`. Grab cursor (`cursor-grab active:cursor-grabbing`).
+- **Visuals:** `Layers h-4` icon. Name (truncated) + "Not pinned on building image" subtitle.
+- **Hover/Drag Hint:** Subtle "Drag onto image to place" hint text or styling.
+- **Drag Behavior:** `onDragStart` sets the data payload with `key="application/floor-plan-id"` and the floor's ID (`e.dataTransfer.setData('application/floor-plan-id', floor.id)`).
+- **Fallback Action:** A "Place at center" button (`variant="ghost" size="icon" h-8 w-8 opacity-0 group-hover:opacity-100 focus-visible:opacity-100`) containing a `MapPin` icon. Clicking it places the pin at the center of the image (`pinX: 50, pinY: 50`) via `setBuildingPin.mutate`.
+- *Note:* Dragging must call `e.stopPropagation()` / `e.preventDefault()` appropriately so it does not trigger the row's click-navigation.
+
+**Placed Floor Row:**
+- **Affordance:** Standard clickable row (click navigates to floor editor). Does NOT need to be draggable (the primary flow is unplaced → place, and repositioning happens on the map itself).
+- **Visuals:** `Layers h-4` icon. Name (truncated) + "Pinned at X%, Y%" subtitle.
+- Hover shows "Open →" label in primary color.
 
 ### 2.5 Set Location Dialog
 
@@ -148,7 +191,9 @@ Pulse skeleton: `h-8 bg-muted rounded w-48` title, `h-64 bg-muted rounded` body,
 
 ---
 
-## 3. Building Card
+## 3. Building Card (Deprecated for Main List)
+
+*Note: The standalone card component is preserved for other surfaces if needed.*
 
 ### 3.1 Visual Structure
 
@@ -221,9 +266,26 @@ Each pin is an absolutely-positioned `div[role="button"]` with:
 
 ### 4.4 Unplaced Floors Hint
 
-When there are floors with `pinX == null`:
-- Chip bottom-right: `bg-background/80 backdrop-blur-sm rounded-md px-2 py-1 text-xs text-muted-foreground border border-border`
-- Text: "N floor(s) unplaced"
+The passive "N floor(s) unplaced" hint chip has been removed from the map area. The unplaced count is now surfaced in the section header of the right-column Floor List ("Floors · {N} unplaced").
+
+### 4.5 Drag-from-Floor-List to Place
+
+To pin a new floor onto the building image, operators drag an unplaced floor directly from the right-column Floor List (§2.4) onto the `BuildingFloorMap`.
+
+**Dropzone (Building Image Area):**
+- The `BuildingFloorMap` container implements `onDragOver` (calls `e.preventDefault()`, sets `e.dataTransfer.dropEffect = 'move'`) and `onDrop`.
+- **Drag-over visual feedback:** A subtle ring or overlay on the image container is optional; the default pointer feedback is sufficient.
+- **Drop logic:**
+  - On `onDrop`, extract the floor plan ID using `e.dataTransfer.getData('application/floor-plan-id')`.
+  - Compute `pinX` and `pinY` as percentages relative to the container using `getBoundingClientRect()` and `clientX/clientY` (identical math to the existing `handleMouseDown` logic for placed pins).
+  - Clamp values between `0` and `100`.
+  - Call `setBuildingPin.mutate({ orgId, floorPlanId: id, pinX, pinY })`.
+  - The floor immediately renders as a normal placed pin (optimistic UI update).
+
+**Accessibility & Keyboard Fallback:**
+- HTML5 DnD is pointer-only. 
+- The click/keyboard fallback ("Place at center" button) is located on each unplaced row in the Floor List (see §2.4).
+- Once a floor is placed, the keyboard-navigable placed pin can be used to open its editor.
 
 ---
 
@@ -232,13 +294,12 @@ When there are floors with `pinX == null`:
 | Surface | Trigger | Message | Action |
 |---------|---------|---------|--------|
 | Plans page | No buildings AND no plans | "No plans yet" + subtitle | Add dropdown (centered) |
-| Plans page — Buildings section | Buildings section only shows when buildings > 0 | n/a (section hidden) | — |
-| Plans page — Plans section | Plans section only shows when standalone plans > 0 | n/a (section hidden) | — |
+| Plans page — Buildings list | Buildings section only shows when buildings > 0 | n/a (section hidden) | — |
+| Plans page — Plans list | Plans section only shows when standalone plans > 0 | n/a (section hidden) | — |
 | Building detail — image | No `imageUrl` | "No building image yet" / "Upload a building image to start pinning floors onto it." | "Upload Building Image" button below map |
 | Building detail — floor list | `floorPlans.length === 0` | `Building2` icon + "No floors yet" | "Add Floor" button inside empty state |
 | Building detail — site map | `latitude == null` | MapPin icon + "No location set. Use 'Set Location' to pin this building on the site map." | — |
-| Placement sidebar | 0 buildings AND 0 plans | MapPin icon + "No plans yet. Add a building or plan to get started." | — |
-| Geo minimap | No site coordinate | MapPin icon + "Set the site location first to place plans on the map." | — |
+| Geo minimap widget | No site coordinate | MapPin icon + "Set the site location first to place plans on the map." | — |
 
 ---
 
@@ -270,11 +331,11 @@ Two entity types appear on the site geo-map:
 - Clicking navigates to building detail page
 - Draggable: `cursor:grab`
 
-### 6.3 Sidebar Legend
+### 6.3 List Icon Legend
 
-The placement sidebar uses matching icon colors to reinforce the distinction:
-- `Building2` icon in `text-green-600` for building rows
-- `MapPin` icon in `text-blue-500` / focused primary for plan rows
+The list rows use matching icon colors to reinforce the distinction:
+- `Building2` icon in muted text for buildings
+- `MapPin` icon in `text-blue-500` / focused primary for plan placement
 
 Floor pins (building image pins) are never shown on the site geo-map — they appear exclusively on the `BuildingFloorMap` component.
 
@@ -282,10 +343,10 @@ Floor pins (building image pins) are never shown on the site geo-map — they ap
 
 ## 7. Accessibility
 
-### 7.1 BuildingCard
-- Entire card wrapped in `<Link>` with `focus-visible:ring-2 focus-visible:ring-ring` for keyboard focus
-- `alt` text on building images: `"{name} building image"`
-- `Building2` icons have `aria-hidden`
+### 7.1 List Rows & Accordion
+- **Chevron:** `<button>` with `aria-label="Toggle floors"` and `aria-expanded={isExpanded}`.
+- **Row body:** Focusable via `focus-visible:ring-2 focus-visible:ring-ring` and `role="link"` or valid link element. Keyboard activation (Enter/Space) on chevron toggles; on row navigates.
+- `alt` text on images: `"{name} image"`.
 
 ### 7.2 BuildingFloorMap
 - Container: `role="button"` pins with descriptive `aria-label`
@@ -306,16 +367,15 @@ Floor pins (building image pins) are never shown on the site geo-map — they ap
 
 ### 7.5 Placement Dialog
 - Full `Dialog` component with `DialogTitle` and `DialogDescription` for screen reader context
-- Map interaction is pointer-only (Naver SDK limitation); sidebar rows remain fully keyboard accessible
+- Map interaction is pointer-only (Naver SDK limitation); list rows remain fully keyboard accessible
 
 ---
 
 ## 8. Responsive Behavior
 
 ### Plans Page
-- Card grid: 1 col (mobile) → 2 col (sm) → 3 col (lg) → 4 col (xl)
-- Header actions wrap on small screens (flexbox wraps)
-- Sidebar (`FloorPlanSidebar`): `w-64` fixed — on mobile, the layout may need the sidebar to be toggled; current implementation is desktop-first
+- Two-column layout: On mobile, the right column (Minimap Widget) stacks above the left column (Main List) to preserve map context before scrolling. On desktop (`lg`), it uses `flex-row` with a fixed `w-96` right column and `sticky top-6`.
+- Header actions wrap on small screens (flexbox wraps).
 
 ### Building Detail Page
 - `grid-cols-1 lg:grid-cols-2`: on mobile, floor-pins section stacks above site-map + floor-list
@@ -330,10 +390,9 @@ Floor pins (building image pins) are never shown on the site geo-map — they ap
 |---------|------------|---------------------|
 | Building pin color (geo map) | Green `#16a34a` with 🏢 | Green `#16a34a` with 🏢 |
 | Floor pin color (building image) | n/a | Blue `bg-blue-500`, orange `bg-orange-500` when dragging |
-| Building card title | `text-sm font-semibold` | `text-xl font-bold` (larger for detail) |
-| Section headings | Uppercase muted tracking-wide | Uppercase muted tracking-wide (same) |
+| Row/Card title | `text-sm font-semibold` | `text-xl font-bold` (larger for detail) |
 | Empty state icon size | `h-8 w-8` | `h-8 w-8` / `h-10 w-10` (for floor-map no-image) |
 | Dashed border empty states | `border-2 border-dashed` | `border-2 border-dashed` |
 | Toast messages | n/a | "Building created.", "Building location updated.", "Floor added to building." |
 
-The building's "Placed on map" badge on `BuildingCard` (📍 Placed) and the corresponding badge on the building detail page header use the same `Badge variant="secondary"` styling, ensuring visual coherence when an operator moves between the list and detail views.
+The "Placed on map" badge (📍 Placed) uses the same `Badge variant="secondary"` styling across the main list rows and the building detail page header, ensuring visual coherence when an operator moves between the list and detail views.

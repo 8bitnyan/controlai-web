@@ -1,7 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { assertKnownDeviceType } from '@controlai-web/shared-types';
 import { z } from 'zod';
-import { createDeviceInternal, deleteDeviceInternal } from '../lib/device-internal';
+import { deleteDeviceInternal, ensureDeviceRowForNode } from '../lib/device-internal';
 import { resolveRs485Owner } from '../lib/rs485-ownership';
 import type { OwnerResolvable, OwnerResolvableEdge } from '../lib/rs485-ownership';
 import { router, orgProcedure } from '../trpc';
@@ -198,22 +198,20 @@ export const nodeConfigRouter = router({
         return deviceByCanvasNodeId.get(ownerCanvasNodeId)?.deviceKey ?? null;
       };
 
+      // Create device rows for newly-added nodes (idempotent via ensureDeviceRowForNode).
       for (const node of added) {
         const parentDeviceKey = resolvedOwnerDeviceKey(node.id);
-
-        await createDeviceInternal(
-          {
-            siteId: input.siteGroupId,
-            canvasNodeId: node.id,
-            deviceTypeId: node.data?.deviceTypeId ?? 'core-generic-sensor',
-            parentDeviceKey,
-            config: (node.data?.config ?? {}) as object,
-            simulationDesired: true,
-            orgId: ctx.orgId!,
-            userId: ctx.userId,
-          },
-          ctx.prisma,
-        );
+        await ensureDeviceRowForNode({
+          siteId: input.siteGroupId,
+          canvasNodeId: node.id,
+          deviceTypeId: node.data?.deviceTypeId ?? 'core-generic-sensor',
+          parentDeviceKey,
+          config: (node.data?.config ?? {}) as object,
+          simulationDesired: true,
+          orgId: ctx.orgId!,
+          userId: ctx.userId,
+          db: ctx.prisma,
+        });
       }
 
       for (const node of removed) {
@@ -235,16 +233,51 @@ export const nodeConfigRouter = router({
         });
       }
 
-      // Reconcile RS-485 ownership for ALL pre-existing nodes in the config.
-      // This heals: gateways wrongly parented under sensors, sensors reparented
-      // after the fact, and sensors disconnected from their gateway.
+      // Self-heal: for nodes present in the new config but whose Device row went
+      // missing (not in the ADDED diff — they were present before), create the row.
+      // Parent is resolved after the fresh-map rebuild below.
       const addedIds = new Set(added.map((n) => n.id));
       for (const node of newNodes) {
-        if (addedIds.has(node.id)) continue; // already handled above
-        const existing = deviceByCanvasNodeId.get(node.id);
+        if (addedIds.has(node.id)) continue;
+        if (deviceByCanvasNodeId.has(node.id)) continue; // exists — no heal needed
+        await ensureDeviceRowForNode({
+          siteId: input.siteGroupId,
+          canvasNodeId: node.id,
+          deviceTypeId: node.data?.deviceTypeId ?? 'core-generic-sensor',
+          parentDeviceKey: null,
+          config: (node.data?.config ?? {}) as object,
+          simulationDesired: true,
+          orgId: ctx.orgId!,
+          userId: ctx.userId,
+          db: ctx.prisma,
+        });
+      }
+
+      // Rebuild device map after all creates/heals so parent resolution sees
+      // every node that now has a Device row (including those just created).
+      const freshDevices = await ctx.prisma.device.findMany({
+        where: { siteId: input.siteGroupId, canvasNodeId: { in: newNodes.map((n) => n.id) } },
+        select: { deviceKey: true, canvasNodeId: true, parentDeviceKey: true },
+      });
+      const freshDeviceMap = new Map(freshDevices.map((d) => [d.canvasNodeId, d]));
+
+      const resolvedOwnerDeviceKeyFresh = (nodeId: string): string | null => {
+        const ownerCanvasNodeId = resolveRs485Owner(
+          newNodes.find((n) => n.id === nodeId) as OwnerResolvable,
+          newNodes as OwnerResolvable[],
+          newEdges as OwnerResolvableEdge[],
+        );
+        if (!ownerCanvasNodeId) return null;
+        return freshDeviceMap.get(ownerCanvasNodeId)?.deviceKey ?? null;
+      };
+
+      // Reconcile RS-485 ownership for ALL nodes in the config (includes newly
+      // added and healed rows). Only writes when parent actually changed.
+      for (const node of newNodes) {
+        const existing = freshDeviceMap.get(node.id);
         if (!existing) continue;
 
-        const desiredParentDeviceKey = resolvedOwnerDeviceKey(node.id);
+        const desiredParentDeviceKey = resolvedOwnerDeviceKeyFresh(node.id);
         const currentParentDeviceKey = existing.parentDeviceKey ?? null;
 
         if (desiredParentDeviceKey !== currentParentDeviceKey) {

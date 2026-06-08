@@ -1,10 +1,15 @@
 import { TRPCError } from '@trpc/server';
 import { Prisma } from '@controlai-web/db';
 import { z } from 'zod';
+import { injectImplicitPipelinePorts, type DeviceType } from '@controlai-web/shared-types';
 import { router, protectedProcedure, systemAdminProcedure } from '../trpc';
 import { diffManifest } from '../lib/device-type-diff';
 import { emitDeviceTypeChanged } from '../lib/event-bus';
 import { writeAudit } from '../lib/audit-writer';
+import { parsePayloadTopology } from '../lib/payload-topology';
+import { firmwareSignatureHash } from '../lib/firmware-signature';
+import { buildPrefillFromSignal, type BuildPrefillInput } from '../lib/infer-device-type';
+import { firmwareToDeviceTypeId } from '../lib/registration-matcher';
 
 const listInput = z.object({
   category: z.string().optional(),
@@ -30,6 +35,7 @@ function toDeviceTypeColumns(manifest: any) {
     manufacturer: manifest?.manufacturer ?? '',
     model: manifest?.model ?? '',
     tags: Array.isArray(manifest?.tags) ? manifest.tags : [],
+    firmwareSigHash: manifest?.firmwareSigHash ?? null,
   };
 }
 
@@ -42,7 +48,7 @@ const mutationInput = z.object({
 
 export const deviceTypeRouter = router({
   list: protectedProcedure.input(listInput).query(async ({ ctx, input }) => {
-    return ctx.prisma.deviceType.findMany({
+    const rows = await ctx.prisma.deviceType.findMany({
       where: {
         deletedAt: null,
         ...(input.category ? { category: input.category as never } : {}),
@@ -60,15 +66,37 @@ export const deviceTypeRouter = router({
       take: input.take ?? 50,
       orderBy: { updatedAt: 'desc' },
     });
+
+    if (rows.length === 0) return rows.map((r) => ({ ...r, iconRef: null, accentColor: null }));
+
+    const versionRows = await ctx.prisma.deviceTypeVersion.findMany({
+      where: { OR: rows.map((r) => ({ deviceTypeId: r.id, version: r.currentVersion })) },
+      select: { deviceTypeId: true, manifest: true },
+    });
+
+    const visualMap = new Map<string, { iconRef: string | null; accentColor: string | null }>();
+    for (const vr of versionRows) {
+      const visual = (vr.manifest as any)?.visual;
+      visualMap.set(vr.deviceTypeId, {
+        iconRef: (visual?.iconRef as string) ?? null,
+        accentColor: (visual?.accentColor as string) ?? null,
+      });
+    }
+
+    return rows.map((r) => ({
+      ...r,
+      iconRef: visualMap.get(r.id)?.iconRef ?? null,
+      accentColor: visualMap.get(r.id)?.accentColor ?? null,
+    }));
   }),
   get: protectedProcedure.input(z.object({ id: z.string(), version: z.string().optional() })).query(async ({ ctx, input }) => {
     const version = input.version;
     const row = await ctx.prisma.deviceType.findUnique({ where: { id: input.id } });
     if (!row) throw new TRPCError({ code: 'NOT_FOUND' });
     const useVersion = version ?? row.currentVersion;
-    const manifest = await ctx.prisma.deviceTypeVersion.findUnique({ where: { deviceTypeId_version: { deviceTypeId: input.id, version: useVersion } } });
-    if (!manifest) throw new TRPCError({ code: 'NOT_FOUND' });
-    return manifest;
+    const versionRow = await ctx.prisma.deviceTypeVersion.findUnique({ where: { deviceTypeId_version: { deviceTypeId: input.id, version: useVersion } } });
+    if (!versionRow) throw new TRPCError({ code: 'NOT_FOUND' });
+    return { ...versionRow, manifest: injectImplicitPipelinePorts(versionRow.manifest as DeviceType) };
   }),
   create: systemAdminProcedure.input(z.object({ manifest: z.any(), changeNote: z.string().optional() })).mutation(async ({ ctx, input }) => {
     const actorOrg = await ctx.prisma.organizationMember.findFirst({ where: { userId: ctx.userId }, select: { orgId: true } });
@@ -83,6 +111,93 @@ export const deviceTypeRouter = router({
     emitDeviceTypeChanged({ kind: 'device-type-changed', deviceTypeId: created.id, version: '1.0', action: 'created', actorUserId: ctx.userId, timestamp: new Date().toISOString() });
     return created;
   }),
+  inferFromSignal: systemAdminProcedure
+    .input(z.object({ hwid: z.string(), childIdHex: z.string().optional() }))
+    .mutation(async ({ ctx, input }) => {
+      // Load the candidate's stored payload (scoped to actor's accessible devices)
+      const incoming = await ctx.prisma.incomingDevice.findFirst({
+        where: { hwid: input.hwid },
+        select: { lastPayloadSnippet: true },
+      });
+      if (!incoming?.lastPayloadSnippet) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'No payload found for this device candidate' });
+      }
+
+      const topology = parsePayloadTopology(incoming.lastPayloadSnippet);
+
+      // Select node: gateway itself (no childIdHex) or a specific child
+      let firmwareTypeCode: string | null;
+      let prefillInput: BuildPrefillInput;
+
+      if (input.childIdHex) {
+        const child = topology.children.find((c) => c.idHex === input.childIdHex);
+        if (!child) throw new TRPCError({ code: 'NOT_FOUND', message: 'Child node not found in payload topology' });
+        firmwareTypeCode = child.firmwareTypeCode;
+        prefillInput = {
+          type: firmwareTypeCode ?? undefined,
+          category: child.declaredCategory ?? undefined,
+        };
+      } else {
+        firmwareTypeCode = topology.gateway.firmwareTypeCode;
+        prefillInput = {
+          type: firmwareTypeCode ?? undefined,
+          children: topology.children,
+          category: topology.gateway.declaredCategory ?? undefined,
+        };
+      }
+
+      if (!firmwareTypeCode) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'No firmware type code found in signal payload' });
+      }
+
+      // Resolve category: prefer declared category from topology, fall back to children-count heuristic
+      const category = input.childIdHex
+        ? (topology.children.find((c) => c.idHex === input.childIdHex)?.declaredCategory ?? 'sensor')
+        : (topology.gateway.declaredCategory ?? (topology.children.length > 0 ? 'gateway' : 'sensor'));
+
+      const hash = firmwareSignatureHash(firmwareTypeCode, category);
+
+      // Dedup check: if a DeviceType with this hash already exists, return it
+      const existingByHash = await ctx.prisma.deviceType.findUnique({ where: { firmwareSigHash: hash } });
+      if (existingByHash) {
+        return { alreadyExists: true as const, deviceTypeId: existingByHash.id };
+      }
+
+      // Build facts-only prefill (clean, no firmwareSigHash)
+      const prefill = buildPrefillFromSignal(prefillInput);
+
+      // Resolve auto-<slug> id collisions against existing ids
+      let resolvedId = prefill.id;
+      const existingById = await ctx.prisma.deviceType.findUnique({ where: { id: resolvedId } });
+      if (existingById) {
+        const conflictingIds = await ctx.prisma.deviceType.findMany({
+          where: { id: { startsWith: resolvedId } },
+          select: { id: true },
+        });
+        const idSet = new Set(conflictingIds.map((r) => r.id));
+        let suffix = 2;
+        while (idSet.has(`${resolvedId}-${suffix}`)) suffix++;
+        resolvedId = `${resolvedId}-${suffix}`;
+      }
+
+      // Determine if firmware code is known (present in the static manifest registry)
+      const known = firmwareToDeviceTypeId(firmwareTypeCode, category) !== null;
+
+      // Stamp firmwareSigHash + source hint onto the prefill
+      const finalPrefill = {
+        ...prefill,
+        id: resolvedId,
+        firmwareSigHash: hash,
+        source: known ? 'FIRMWARE_DECLARED' : 'DRAFT',
+      };
+
+      return {
+        alreadyExists: false as const,
+        prefill: finalPrefill,
+        known,
+        needsReview: !known,
+      };
+    }),
   update: systemAdminProcedure.input(mutationInput).mutation(async ({ ctx, input }) => {
     const current = await ctx.prisma.deviceType.findUnique({ where: { id: input.id } });
     if (!current) throw new TRPCError({ code: 'NOT_FOUND' });

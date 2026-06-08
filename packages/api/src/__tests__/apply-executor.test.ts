@@ -56,9 +56,10 @@ describe('executeOp', () => {
 
   it('treats 409 on createSite as idempotent success', async () => {
     const DaemonErr = (await import('../lib/daemon-client')).DaemonError;
-    vi.mocked(callDaemon).mockRejectedValue(
-      new DaemonErr(409, '{"id":"existing-site"}', '/v1/tenants/x/sites'),
-    );
+    // POST → 409 with existing site id; GET → active site (idempotent reuse path)
+    vi.mocked(callDaemon)
+      .mockRejectedValueOnce(new DaemonErr(409, '{"id":"existing-site"}', '/v1/tenants/x/sites'))
+      .mockResolvedValueOnce({ id: 'existing-site', status: 'active' });
     const { result } = await executeOp(
       makeOp({ type: 'createSite', path: '/v1/tenants/:tenantId/sites' }),
       mockInstance,

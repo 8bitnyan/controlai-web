@@ -17,6 +17,7 @@ import { appendNodeToNodeConfig } from '../lib/nodeconfig-internal';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 import { fetchOrMintCa } from '../lib/board-cert-cache';
 import { buildTlsServername } from '../lib/tenant-id';
+import { upsertPhysicalGatewayForBoard } from '../lib/upsert-physical-gateway';
 
 const REGISTRATION_ACTIONS = ['gateway.register-start', 'gateway.register-proposed', 'gateway.register-success', 'gateway.register-failed', 'gateway.register-aborted', 'gateway.re-register-start', 'gateway.register-expired'] as const;
 
@@ -1046,6 +1047,7 @@ export const gatewayRouter = router({
 
       await ctx.prisma.$transaction(async (tx) => {
         await tx.device.update({ where: { deviceKey: gw.deviceKey }, data: { realUuid: matchPlan.gatewayMatch.boardReportedUuid, registrationState: 'REGISTERED', simulationDesired: false, registeredAt: new Date(), registeredByUserId: ctx.userId } });
+        await upsertPhysicalGatewayForBoard(tx, { device: gw, hwid: matchPlan.gatewayMatch.boardReportedUuid });
 
         for (const confirmed of input.decisions.confirmedMatches) {
           const child = matchPlan.confirmedMatches.find((m) => m.shadowDeviceKey === confirmed.shadowDeviceKey && m.discovered.raw === confirmed.discoveredRaw);

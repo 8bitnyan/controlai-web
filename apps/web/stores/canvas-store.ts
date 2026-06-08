@@ -188,28 +188,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
 
   onConnect: (connection) => {
     const state = get();
-    // Bundle awareness: if source handle belongs to a port with bundleSize > 1, thicken edge
-    // and record the bundleSize in edge.data so renderers can show "×N" labels later.
-    let bundleSize = 1;
-    try {
-      const sourceNode = state.nodes.find((n) => n.id === connection.source);
-      const sourceTypeId = (sourceNode?.data as { deviceTypeId?: string } | undefined)?.deviceTypeId;
-      if (sourceTypeId && connection.sourceHandle) {
-        const mf = getDeviceType(sourceTypeId);
-        // Strip instance suffix '-N' from expanded handle id, e.g. 'rs485-1' could mean either
-        // base 'rs485-1' or expanded instance 1 of base 'rs485'. Prefer exact match first.
-        const exact = (mf?.ports ?? []).find((p) => p.id === connection.sourceHandle);
-        const stripped = connection.sourceHandle.replace(/-\d+$/, '');
-        const fallback = exact ?? (mf?.ports ?? []).find((p) => p.id === stripped);
-        bundleSize = (fallback as { bundleSize?: number } | undefined)?.bundleSize ?? 1;
-      }
-    } catch {
-      bundleSize = 1;
-    }
-    const enriched = bundleSize > 1
-      ? { ...connection, animated: false, data: { bundleSize }, style: { strokeWidth: Math.min(8, 1 + bundleSize) }, label: `×${bundleSize}`, labelStyle: { fontSize: 10, fontWeight: 600 } }
-      : { ...connection, animated: false };
-    const newEdges = addEdge(enriched, state.edges);
+    const newEdges = addEdge({ ...connection, animated: false }, state.edges);
     set({
       past: pushHistory(state.past, snapshot(state)),
       future: [],

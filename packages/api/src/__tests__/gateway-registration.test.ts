@@ -3,10 +3,12 @@ import { appRouter } from '../root';
 import { writeAudit } from '../lib/audit-writer';
 import { proposeRegistrationMatch } from '../lib/registration-matcher';
 import { revokeCert } from '../lib/daemon-cert-revoke';
+import { upsertPhysicalGatewayForBoard } from '../lib/upsert-physical-gateway';
 
 vi.mock('../lib/audit-writer', () => ({ writeAudit: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../lib/registration-matcher', () => ({ proposeRegistrationMatch: vi.fn() }));
 vi.mock('../lib/daemon-cert-revoke', () => ({ revokeCert: vi.fn(async () => ({ ok: true })) }));
+vi.mock('../lib/upsert-physical-gateway', () => ({ upsertPhysicalGatewayForBoard: vi.fn().mockResolvedValue(undefined) }));
 
 const ORG_ID = 'cmorg000000000000000000001';
 const SESSION_ID = 'cmrp000000000000000000001';
@@ -93,6 +95,18 @@ describe('gateway registration router', () => {
     expect(p.device.update).toHaveBeenCalled();
     expect(p.registrationProposal.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'COMMITTED' }) }));
     expect(writeAudit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'gateway.register-success' }));
+  });
+
+  it('6a) commit calls upsertPhysicalGatewayForBoard with hwid from matchPlan', async () => {
+    const p = makePrisma();
+    const gwDevice = { deviceKey: 'gw1', siteId: 'sg1', canvasNodeId: 'n1', realUuid: null, deviceTypeId: 'modules-main' };
+    p.registrationProposal.findUnique.mockResolvedValue({ id: SESSION_ID, state: 'PROPOSED', expiresAt: new Date(Date.now() + 1000), gatewayDeviceKey: 'gw1', matchPlanJson: { confirmedMatches: [], unmatchedShadows: [], extras: [], unknownTypes: [], gatewayMatch: { boardReportedUuid: '2E0042001351353230363438' } } });
+    p.device.findUnique.mockResolvedValue(gwDevice);
+    await makeCaller(p).gateway.commitRegistration({ orgId: ORG_ID, registrationSessionId: SESSION_ID, decisions: { confirmedMatches: [], acceptExtras: [], rejectShadows: [] }, mode: 'new' });
+    expect(vi.mocked(upsertPhysicalGatewayForBoard)).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ device: expect.objectContaining({ deviceKey: 'gw1' }), hwid: '2E0042001351353230363438' }),
+    );
   });
 
   it('7) commit unknownTypes rejected', async () => {

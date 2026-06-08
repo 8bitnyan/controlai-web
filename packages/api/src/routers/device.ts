@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Prisma } from '@controlai-web/db';
 import { router, orgProcedure } from '../trpc';
 import { writeAudit } from '../lib/audit-writer';
-import { createDeviceInternal, deleteDeviceInternal } from '../lib/device-internal';
+import { createDeviceInternal, deleteDeviceInternal, unregisterDeviceInternal } from '../lib/device-internal';
 
 const listInput = z.object({
   orgId: z.string().cuid(),
@@ -122,6 +122,13 @@ export const deviceRouter = router({
     .input(z.object({ orgId: z.string().cuid(), deviceKey: z.string() }))
     .mutation(async ({ ctx, input }) => {
       await deleteDeviceInternal({ deviceKey: input.deviceKey, db: ctx.prisma, orgId: ctx.orgId!, userId: ctx.userId });
+      return { ok: true };
+    }),
+
+  unregister: orgProcedure
+    .input(z.object({ orgId: z.string().cuid(), deviceKey: z.string() }))
+    .mutation(async ({ ctx, input }) => {
+      await unregisterDeviceInternal({ deviceKey: input.deviceKey, db: ctx.prisma, orgId: ctx.orgId!, userId: ctx.userId });
       return { ok: true };
     }),
 

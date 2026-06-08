@@ -8,23 +8,20 @@ export const DevicePortSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9-]*$/),
   labelI18n: z.record(z.string()).optional(),
   direction: z.enum(['in', 'out', 'bidir']),
-  portType: PortType,
+  // Uniform hardware: all links are effectively RS485/uniform-format, so portType
+  // is no longer surfaced in the builder. Kept in the schema (default rs485-bus)
+  // for backward-compat with existing manifests and node rendering.
+  portType: PortType.default('rs485-bus'),
   maxCount: z.number().int().positive(),
   provides: z.array(PortTagSchema).default([]),
   accepts: z.array(PortTagSchema).default([]),
   /**
    * Physical multiplicity: how many identical handles to render on the node.
-   * Example: a daejak board with 8 RS485 connectors → set count=8. Editor surfaces ONE row,
+   * Example: a modules board with 8 RS485 connectors → set count=8. Editor surfaces ONE row,
    * canvas expands to 8 handles with ids `${id}-1`..`${id}-N`.
    * Default 1 (single handle, id stays as-is for backward compat).
    */
   count: z.number().int().min(1).max(64).optional(),
-  /**
-   * Bundled cable: how many adjacent ports a single connection consumes on each end.
-   * Example: a ribbon cable that uses 4 RS485 lines simultaneously → bundleSize=4.
-   * Edge metadata records the range; visual edge is rendered thicker. Default 1 (single-port edges).
-   */
-  bundleSize: z.number().int().min(1).max(16).optional(),
 });
 
 export const DefaultSignalSchema = z.object({
@@ -81,11 +78,6 @@ export const DeviceTypeSchema = z
         ctx.addIssue({ code: 'custom', path: ['ports'], message: `duplicate port id: ${port.id}` });
       }
       seen.add(port.id);
-      const pCount = port.count ?? 1;
-      const pBundle = port.bundleSize ?? 1;
-      if (pBundle > pCount) {
-        ctx.addIssue({ code: 'custom', path: ['ports'], message: `port ${port.id}: bundleSize (${pBundle}) cannot exceed count (${pCount})` });
-      }
     }
 
     if (m.defaultSignal && m.defaultSignal.rateMs < m.constraints.minIntervalMs) {
@@ -100,19 +92,11 @@ export const DeviceTypeSchema = z
       if (!m.defaultSignal) ctx.addIssue({ code: 'custom', path: ['defaultSignal'], message: 'sensor requires defaultSignal' });
     }
 
+    // Connection legality is governed by category adjacency (see category-adjacency.ts),
+    // not by per-port protocol/tag matching, so broker/gateway no longer require
+    // specific portType or provides tags. Category-level signal rules still apply.
     if (m.category === 'broker') {
-      const mqttProvides = m.ports.filter((p) => p.provides.includes('mqtt-stream'));
-      if (mqttProvides.length < 1) {
-        ctx.addIssue({ code: 'custom', path: ['ports'], message: 'broker requires at least one port that provides mqtt-stream' });
-      }
       if (m.defaultSignal) ctx.addIssue({ code: 'custom', path: ['defaultSignal'], message: 'broker forbids defaultSignal' });
-    }
-
-    if (m.category === 'gateway') {
-      const hasRequiredPort = m.ports.some((p) => p.portType === 'rs485-bus' || p.portType === 'mqtt-topic');
-      if (!hasRequiredPort) {
-        ctx.addIssue({ code: 'custom', path: ['ports'], message: 'gateway requires at least one rs485-bus or mqtt-topic port' });
-      }
     }
 
     if (m.category === 'ingest' || m.category === 'tsdb' || m.category === 'monitoring') {

@@ -35,9 +35,9 @@ const gatewayWithMqttPub: DeviceType = {
     { id: 'mqtt-pub', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
   ],
 };
-const daejakMainV1: DeviceType = {
+const modulesMain: DeviceType = {
   ...gateway,
-  id: 'daejak-main-v1',
+  id: 'modules-main',
   ports: [
     { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
     { id: 'mqtt-out', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
@@ -61,7 +61,7 @@ describe('validateConnection', () => {
     registerDeviceType(sensorAnalog);
     registerDeviceType(gateway);
     registerDeviceType(gatewayWithMqttPub);
-    registerDeviceType(daejakMainV1);
+    registerDeviceType(modulesMain);
     registerDeviceType(genericMainGateway);
     registerDeviceType(broker);
   });
@@ -82,12 +82,11 @@ describe('validateConnection', () => {
   it('invalid category pair broker->sensor', () => {
     const result = validateConnection({ sourceId: broker.id, sourceCurrentChildren: 0, targetId: sensorJson.id, targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(['INVALID_CATEGORY_PAIR', 'TAG_MISMATCH', 'PROTOCOL_MISMATCH']).toContain(result.code);
+    if (!result.ok) expect(result.code).toBe('INVALID_CATEGORY_PAIR');
   });
-  it('protocol mismatch analog->rs485-only', () => {
+  it('uniform signal format: analog sensor->gateway is allowed (no tag/protocol gate)', () => {
     const result = validateConnection({ sourceId: sensorAnalog.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 });
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(['PROTOCOL_MISMATCH', 'TAG_MISMATCH']).toContain(result.code);
+    expect(result.ok).toBe(true);
   });
   it('capacity exceeded source side', () => {
     const sourceWithOut = { ...sensorJson, id: 'sensor-with-port', ports: [{ id: 'out-1', direction: 'out', portType: 'rs485-bus', maxCount: 1, provides: ['rs485-uplink'], accepts: [] }] };
@@ -106,10 +105,10 @@ describe('validateConnection', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe('UNKNOWN_DEVICE_TYPE');
   });
-  it('ordered check invalid-category before protocol mismatch when no shared families', () => {
+  it('category gate rejects broker->gateway (reverse pipeline)', () => {
     const result = validateConnection({ sourceId: broker.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 });
     expect(result.ok).toBe(false);
-    if (!result.ok) expect(['INVALID_CATEGORY_PAIR', 'TAG_MISMATCH']).toContain(result.code);
+    if (!result.ok) expect(result.code).toBe('INVALID_CATEGORY_PAIR');
   });
   it('sensor json matches rs485-uplink tag', () => expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: gateway.id, targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true));
   it('target port missing by id yields protocol mismatch when explicit', () => {
@@ -143,20 +142,29 @@ describe('validateConnection', () => {
     });
   });
 
-  describe('daejak-main-v1 mqtt-out port (DB-aligned)', () => {
-    it('daejak-main-v1 → broker succeeds via mqtt-out provides mqtt-stream', () => {
-      expect(validateConnection({ sourceId: 'daejak-main-v1', sourcePortId: 'mqtt-out', sourceCurrentChildren: 0, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 })).toEqual({ ok: true });
+  describe('modules-main mqtt-out port (DB-aligned)', () => {
+    it('modules-main → broker succeeds via mqtt-out provides mqtt-stream', () => {
+      expect(validateConnection({ sourceId: 'modules-main', sourcePortId: 'mqtt-out', sourceCurrentChildren: 0, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 })).toEqual({ ok: true });
     });
-    it('daejak-main-v1 → broker succeeds without explicit port ids (auto-resolve)', () => {
-      expect(validateConnection({ sourceId: 'daejak-main-v1', sourceCurrentChildren: 0, targetId: broker.id, targetCurrentParents: 0 }).ok).toBe(true);
+    it('modules-main → broker succeeds without explicit port ids (auto-resolve)', () => {
+      expect(validateConnection({ sourceId: 'modules-main', sourceCurrentChildren: 0, targetId: broker.id, targetCurrentParents: 0 }).ok).toBe(true);
     });
-    it('daejak-main-v1 → broker fails when mqtt-out capacity exceeded', () => {
-      const result = validateConnection({ sourceId: 'daejak-main-v1', sourcePortId: 'mqtt-out', sourceCurrentChildren: 1, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 });
+    it('modules-main → broker fails when mqtt-out capacity exceeded', () => {
+      const result = validateConnection({ sourceId: 'modules-main', sourcePortId: 'mqtt-out', sourceCurrentChildren: 1, targetId: broker.id, targetPortId: 'mqtt-1', targetCurrentParents: 0 });
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.code).toBe('CAPACITY_EXCEEDED');
     });
-    it('sensor → daejak-main-v1 rs485-1 still ok (regression)', () => {
-      expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: 'daejak-main-v1', targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
+    it('sensor → modules-main rs485-1 still ok (regression)', () => {
+      expect(validateConnection({ sourceId: sensorJson.id, sourceCurrentChildren: 0, targetId: 'modules-main', targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
+    });
+    it('zero-port sensor gets implicit _sensor_out and connects to modules-main rs485-1', () => {
+      const zeroPortSensor: DeviceType = {
+        id: 'zero-port-sensor', displayName: 'Zero Port Sensor', manufacturer: 'Test', model: 'Z1', category: 'sensor',
+        firmwareTypeIds: [], ports: [], defaultSignal: { rateMs: 1000, format: 'json', units: 'V', range: { min: 0, max: 24 } },
+        visual: { iconRef: 'gauge', accentColor: '#10b981' }, datasheet: { certifications: [] }, registrationHints: { expectedChildTypeIds: [] }, constraints: { minIntervalMs: 100 },
+      };
+      registerDeviceType(zeroPortSensor);
+      expect(validateConnection({ sourceId: 'zero-port-sensor', sourceCurrentChildren: 0, targetId: 'modules-main', targetPortId: 'rs485-1', targetCurrentParents: 0 }).ok).toBe(true);
     });
   });
 

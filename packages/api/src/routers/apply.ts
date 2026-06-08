@@ -7,11 +7,13 @@ import { synthesizePlan, type DaemonState } from '../lib/apply-planner';
 import { executeOp, pollReconcilerStatus } from '../lib/apply-executor';
 import type { OpResult } from '@controlai-web/shared-types';
 import { getDeviceType, INFRA_CATEGORIES, isInfraDeviceType } from '@controlai-web/shared-types';
+import { ensureDeviceRowForNode } from '../lib/device-internal';
 import { encryptToken } from '../lib/crypto';
 import type { Prisma } from '@controlai-web/db';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
 import { buildTlsServername } from '../lib/tenant-id';
 import { fetchDaemonSiteStatus } from '../lib/daemon-site-status';
+import { resolveSimulatorGatewayIdentity, resolveRootBrokerTarget } from '../lib/simulator-gateway-identity';
 
 type ApplyGraphNode = { id: string; type: string; data: Record<string, unknown> };
 type ApplyGraphEdge = { id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string };
@@ -46,7 +48,7 @@ async function bindDeviceSiteRecursively(
   if (rootInfraKeys.length > 0) {
     await prisma.device.updateMany({
       where: { deviceKey: { in: rootInfraKeys } },
-      data: { registrationState: 'REGISTERED', registeredAt: new Date() },
+      data: { registrationState: 'REGISTERED', registeredAt: new Date(), simulationDesired: false },
     });
   }
 
@@ -84,7 +86,7 @@ async function bindDeviceSiteRecursively(
     if (infraChildKeys.length > 0) {
       await prisma.device.updateMany({
         where: { deviceKey: { in: infraChildKeys } },
-        data: { registrationState: 'REGISTERED', registeredAt: new Date() },
+        data: { registrationState: 'REGISTERED', registeredAt: new Date(), simulationDesired: false },
       });
     }
     affectedKeys.push(...childKeys);
@@ -693,47 +695,68 @@ export const applyRouter = router({
           if (!ca) {
             console.warn('[apply.commit] issueCert response missing ca_pem; skipping gateway auto-create to avoid poisoning rootCa', { tenantId: daemonTenantId, siteId: daemonSiteId });
           }
-          const caPem: string | null = ca;
           const gatewayNodes = nodes.filter((node) => String(node.data?.deviceTypeId ?? '').includes('gateway'));
-           const sites = await ctx.prisma.broker.findMany({ where: { siteId } });
-          const siteByCanvasNode = new Map(sites.map((s) => [s.canvasNodeId, s]));
-          const domain = (new URL(instance.baseURL)).hostname;
+          // Resolve root target once (no mint) so the guard below can compare
+          // endpoints without a network round-trip inside each iteration.
+          const rootTarget = await resolveRootBrokerTarget(ctx.prisma);
           for (const gatewayNode of gatewayNodes) {
             const relatedEdge = edges.find((edge) => edge.source === gatewayNode.id || edge.target === gatewayNode.id);
             if (!relatedEdge) continue;
-            const brokerNodeId = relatedEdge.source === gatewayNode.id ? relatedEdge.target : relatedEdge.source;
-            const boundSite = siteByCanvasNode.get(brokerNodeId);
-            if (!boundSite?.controlaiSiteId || !boundSite.controlaiTenantId) continue;
-            const endpointHost = boundSite.tlsServername ?? buildTlsServername(boundSite.controlaiSiteId, boundSite.controlaiTenantId, domain);
             const gatewayDeviceRow = await ctx.prisma.device.findFirst({
                where: { siteId, canvasNodeId: gatewayNode.id },
               select: { deviceKey: true },
             });
-            if (!caPem) {
-              // Skip — see warning above; we refuse to write a Gateway row with a
-              // missing/poisoned CA because it breaks board TLS handshake.
+            const existingGateway = await ctx.prisma.gateway.findFirst({
+               where: { siteId, canvasNodeId: gatewayNode.id },
+              select: { id: true, clientCertPemEnc: true, endpointURL: true },
+            });
+            // Idempotency: skip re-mint ONLY if the existing gateway is already
+            // on the root identity (endpointURL matches root).  A gateway with a
+            // clientCertPemEnc that points at the per-canvas host must be
+            // overwritten — that is the migration path.
+            const alreadyOnRoot =
+              Boolean(existingGateway?.clientCertPemEnc) &&
+              rootTarget !== null &&
+              existingGateway?.endpointURL === rootTarget.endpointURL;
+            if (alreadyOnRoot && existingGateway) {
+              await ctx.prisma.gateway.update({
+                where: { id: existingGateway.id },
+                data: {
+                  label: inferGatewayLabel(gatewayNode),
+                  desiredState: 'running',
+                  simulationDesired: true,
+                  ...(gatewayDeviceRow?.deviceKey ? { deviceKey: gatewayDeviceRow.deviceKey } : {}),
+                },
+              });
+              continue;
+            }
+            const ident = await resolveSimulatorGatewayIdentity({
+              prisma: ctx.prisma,
+              instance,
+              canvasNodeId: gatewayNode.id,
+            });
+            if (!ident) {
+              console.warn('[apply.commit] simulator gateway identity unavailable; skipping', { canvasNodeId: gatewayNode.id });
               continue;
             }
             const gatewayData = {
               label: inferGatewayLabel(gatewayNode),
               kind: 'simulator',
               mode: 'cbor-modules-cloud',
-              endpointURL: `mqtts://${endpointHost}:8883`,
-              groupId: boundSite.controlaiTenantId,
+              endpointURL: ident.endpointURL,
+              tlsServername: ident.tlsServername,
+              groupId: ident.groupId,
               clientId: `gw-${gatewayNode.id.slice(0, 8)}`,
-              rootCaPemEnc: encryptToken(caPem),
-              clientCertPemEnc: encryptToken(certPem),
-              clientKeyPemEnc: encryptToken(keyPem),
+              rootCaPemEnc: ident.rootCaPemEnc,
+              clientCertPemEnc: ident.clientCertPemEnc,
+              clientKeyPemEnc: ident.clientKeyPemEnc,
               sensors: [],
               desiredState: 'running',
               simulationDesired: true,
               ...(gatewayDeviceRow?.deviceKey ? { deviceKey: gatewayDeviceRow.deviceKey } : {}),
             };
-            const existingGateway = await ctx.prisma.gateway.findFirst({
-               where: { siteId, canvasNodeId: gatewayNode.id },
-              select: { id: true },
-            });
             if (existingGateway) {
+              // Overwrite stale per-canvas identity with root identity (migration).
               await ctx.prisma.gateway.update({ where: { id: existingGateway.id }, data: gatewayData });
             } else {
                await ctx.prisma.gateway.create({ data: { siteId, canvasNodeId: gatewayNode.id, ...gatewayData } });
@@ -748,8 +771,37 @@ export const applyRouter = router({
         }
       }
 
+      // Post-loop: ensure every canvas node has a Device row before the gateway
+      // auto-create runs (which needs gatewayDevice.deviceKey to link Gateway→Device).
+      // Idempotent — existing rows (including REGISTERED real boards) are untouched.
+      if (success) {
+        try {
+          for (const node of nodes) {
+            const deviceTypeId = String(node.data?.deviceTypeId ?? '');
+            if (!deviceTypeId || !getDeviceType(deviceTypeId)) continue;
+            await ensureDeviceRowForNode({
+              orgId: ctx.orgId!,
+              userId: ctx.userId,
+              siteId,
+              canvasNodeId: node.id,
+              deviceTypeId,
+              parentDeviceKey: null,
+              simulationDesired: true,
+              db: ctx.prisma,
+            });
+          }
+        } catch (healErr) {
+          console.warn('[apply.commit] device-row heal pass failed', healErr);
+        }
+      }
+
       // Post-loop: ensure every gateway canvas node has a Gateway row, even if
       // this Apply was a no-op plan (e.g. only configureDriver). Idempotent.
+      //
+      // Each simulator Gateway uses a DISTINCT per-gateway cert minted under the
+      // SYSTEM ROOT broker's site — the only trust domain the cloud broker trusts.
+      // The per-canvas broker's cert is NOT copied into the Gateway row; the broker
+      // row is kept for the broker's own identity (lazy-minted below if absent).
       if (success) {
         try {
           const allGatewayNodes = nodes.filter((n) => {
@@ -757,125 +809,120 @@ export const applyRouter = router({
             return tid.includes('gateway');
           });
           if (allGatewayNodes.length > 0) {
-             const sites = await ctx.prisma.broker.findMany({
+            // Lazy-mint broker certs for any canvas broker that doesn't have one yet.
+            // This is purely for the Broker row — Gateway creation uses the root site.
+            const brokerSites = await ctx.prisma.broker.findMany({
                where: { siteId },
-              select: { id: true, canvasNodeId: true, controlaiTenantId: true, controlaiSiteId: true, tlsServername: true, mqttCert: true, mqttKey: true, mqttCa: true },
+              select: { id: true, canvasNodeId: true, controlaiTenantId: true, controlaiSiteId: true, mqttCert: true, mqttKey: true, mqttCa: true },
             });
-            const siteByCanvas = new Map(sites.map((s) => [s.canvasNodeId, s]));
-            const daemonHost = new URL(instance.baseURL).hostname;
-            for (const gwNode of allGatewayNodes) {
-              // A gateway typically has many edges: incoming sensor lines + one outgoing
-              // to a broker. Scan all edges touching this gateway and pick the one whose
-              // OTHER end matches a Site we just provisioned.
-              const candidateEdges = edges.filter((e) => e.source === gwNode.id || e.target === gwNode.id);
-              let boundSite: ReturnType<typeof siteByCanvas.get> | null = null;
-              for (const e of candidateEdges) {
-                const otherId = e.source === gwNode.id ? e.target : e.source;
-                const candidate = siteByCanvas.get(otherId);
-                if (candidate?.controlaiTenantId && candidate.controlaiSiteId) {
-                  boundSite = candidate;
-                  break;
-                }
+            for (const site of brokerSites) {
+              if (site.mqttCert && site.mqttKey) continue;
+              if (!site.controlaiTenantId || !site.controlaiSiteId) continue;
+              const lazyMintSiteStatus = await fetchDaemonSiteStatus(
+                instance,
+                site.controlaiTenantId,
+                site.controlaiSiteId,
+              );
+              if (lazyMintSiteStatus !== 'active') {
+                console.warn('[apply.commit] lazy mint skipped — site is not active', {
+                  siteStatus: lazyMintSiteStatus,
+                  siteId: site.id,
+                  controlaiSiteId: site.controlaiSiteId,
+                  tenantId: site.controlaiTenantId,
+                });
+                continue;
               }
-              if (!boundSite?.controlaiTenantId || !boundSite.controlaiSiteId) continue;
-
-              // If site has no cert yet, mint one on demand.
-              let certPemEnc = boundSite.mqttCert;
-              let keyPemEnc = boundSite.mqttKey;
-              let caPemRaw: string | null = null;
-              if (!certPemEnc || !keyPemEnc) {
-                // Guard: verify the site is still active before minting.
-                const lazyMintSiteStatus = await fetchDaemonSiteStatus(
+              try {
+                const mint = await callDaemon<{ cert_pem?: string; key_pem?: string; ca_pem?: string }>(
                   instance,
-                  boundSite.controlaiTenantId,
-                  boundSite.controlaiSiteId,
+                  `/v1/tenants/${site.controlaiTenantId}/sites/${site.controlaiSiteId}/pki/certs`,
+                  { method: 'POST', body: JSON.stringify({ gateway: 'mqtt-bridge' }) },
                 );
-                if (lazyMintSiteStatus !== 'active') {
-                  console.warn('[apply.commit] lazy mint skipped — site is not active', {
-                    siteStatus: lazyMintSiteStatus,
-                    siteId: boundSite.id,
-                    controlaiSiteId: boundSite.controlaiSiteId,
-                    tenantId: boundSite.controlaiTenantId,
+                if (mint.cert_pem && mint.key_pem && mint.ca_pem) {
+                  // Persist cert + key + CA atomically — never write a partial identity.
+                  await ctx.prisma.broker.update({
+                    where: { id: site.id },
+                    data: {
+                      mqttCert: encryptToken(mint.cert_pem),
+                      mqttKey: encryptToken(mint.key_pem),
+                      mqttCa: encryptToken(mint.ca_pem),
+                    },
                   });
-                  continue;
+                } else if (mint.cert_pem && mint.key_pem) {
+                  console.warn('[apply.commit] lazy mint missing ca_pem; skipping broker credential persist to avoid partial identity', {
+                    siteId: site.id,
+                  });
                 }
-                try {
-                  const mint = await callDaemon<{ cert_pem?: string; key_pem?: string; ca_pem?: string }>(
-                    instance,
-                    `/v1/tenants/${boundSite.controlaiTenantId}/sites/${boundSite.controlaiSiteId}/pki/certs`,
-                    { method: 'POST', body: JSON.stringify({ gateway: 'mqtt-bridge' }) },
-                  );
-                  if (mint.cert_pem && mint.key_pem && mint.ca_pem) {
-                    // Persist cert + key + CA atomically — never write a partial identity.
-                    certPemEnc = encryptToken(mint.cert_pem);
-                    keyPemEnc = encryptToken(mint.key_pem);
-                    caPemRaw = mint.ca_pem;
-                    await ctx.prisma.broker.update({
-                      where: { id: boundSite.id },
-                      data: { mqttCert: certPemEnc, mqttKey: keyPemEnc, mqttCa: encryptToken(mint.ca_pem) },
-                    });
-                  } else if (mint.cert_pem && mint.key_pem) {
-                    console.warn('[apply.commit] lazy mint missing ca_pem; skipping broker credential persist to avoid partial identity', {
-                      siteId: boundSite.id,
-                    });
-                  }
-                } catch (mintErr) {
-                  console.warn('[apply.commit] lazy cert mint failed', { siteId: boundSite.id, error: mintErr });
-                  continue;
-                }
+              } catch (mintErr) {
+                console.warn('[apply.commit] lazy cert mint failed', { siteId: site.id, error: mintErr });
               }
-              if (!certPemEnc || !keyPemEnc) continue;
-              const endpointHost = boundSite.tlsServername ?? buildTlsServername(boundSite.controlaiSiteId, boundSite.controlaiTenantId, daemonHost);
+            }
+
+            // Resolve root target once (no mint) so each gateway node's guard
+            // can compare endpoints without a per-iteration network call.
+            const postLoopRootTarget = await resolveRootBrokerTarget(ctx.prisma);
+            for (const gwNode of allGatewayNodes) {
               // Link Gateway → gateway Device so the simulator's
               // reconcileSiteGroup (which looks up Gateway by deviceKey) can find it.
               const gatewayDevice = await ctx.prisma.device.findFirst({
                  where: { siteId, canvasNodeId: gwNode.id },
                 select: { deviceKey: true },
               });
-              // CA resolution: prefer the just-minted CA, fall back to the
-              // broker's persisted CA.  Never fall back to the client cert.
-              const resolvedCaPemEnc = caPemRaw ? encryptToken(caPemRaw) : (boundSite.mqttCa ?? null);
-              if (!resolvedCaPemEnc) {
-                console.warn('[apply.commit] no CA available for gateway; skipping auto-create', {
-                  canvasNodeId: gwNode.id,
-                  siteId: boundSite.id,
-                });
-                continue;
-              }
-              const gatewayData = {
-                label: inferGatewayLabel(gwNode),
-                kind: 'simulator',
-                mode: 'cbor-modules-cloud',
-                endpointURL: `mqtts://${endpointHost}:8883`,
-                groupId: boundSite.controlaiTenantId,
-                clientId: `gw-${gwNode.id.slice(0, 8)}`,
-                rootCaPemEnc: resolvedCaPemEnc,
-                clientCertPemEnc: certPemEnc,
-                clientKeyPemEnc: keyPemEnc,
-                sensors: [],
-                desiredState: 'running',
-                simulationDesired: true,
-                ...(gatewayDevice?.deviceKey ? { deviceKey: gatewayDevice.deviceKey } : {}),
-              };
               const existing = await ctx.prisma.gateway.findFirst({
                  where: { siteId, canvasNodeId: gwNode.id },
-                select: { id: true },
+                select: { id: true, clientCertPemEnc: true, endpointURL: true },
               });
-              if (existing) {
-                // Re-assert running-state fields too so a previously-stopped
-                // gateway gets re-enabled when the user re-Applies.
+
+              // Idempotency: skip re-mint ONLY when the existing gateway is already
+              // on the root identity (endpointURL matches).  A stale gateway with a
+              // per-canvas endpointURL must be overwritten — this is the migration path.
+              const postLoopAlreadyOnRoot =
+                Boolean(existing?.clientCertPemEnc) &&
+                postLoopRootTarget !== null &&
+                existing?.endpointURL === postLoopRootTarget.endpointURL;
+              if (postLoopAlreadyOnRoot && existing) {
                 await ctx.prisma.gateway.update({
                   where: { id: existing.id },
                   data: {
-                    label: gatewayData.label,
-                    endpointURL: gatewayData.endpointURL,
-                    groupId: gatewayData.groupId,
-                    clientId: gatewayData.clientId,
+                    label: inferGatewayLabel(gwNode),
                     desiredState: 'running',
                     simulationDesired: true,
                     ...(gatewayDevice?.deviceKey ? { deviceKey: gatewayDevice.deviceKey } : {}),
                   },
                 });
+                continue;
+              }
+
+              const ident = await resolveSimulatorGatewayIdentity({
+                prisma: ctx.prisma,
+                instance,
+                canvasNodeId: gwNode.id,
+              });
+              if (!ident) {
+                console.warn('[apply.commit] simulator gateway identity unavailable; skipping', { canvasNodeId: gwNode.id });
+                continue;
+              }
+
+              const gatewayData = {
+                label: inferGatewayLabel(gwNode),
+                kind: 'simulator',
+                mode: 'cbor-modules-cloud',
+                endpointURL: ident.endpointURL,
+                tlsServername: ident.tlsServername,
+                groupId: ident.groupId,
+                clientId: `gw-${gwNode.id.slice(0, 8)}`,
+                rootCaPemEnc: ident.rootCaPemEnc,
+                clientCertPemEnc: ident.clientCertPemEnc,
+                clientKeyPemEnc: ident.clientKeyPemEnc,
+                sensors: [],
+                desiredState: 'running',
+                simulationDesired: true,
+                ...(gatewayDevice?.deviceKey ? { deviceKey: gatewayDevice.deviceKey } : {}),
+              };
+
+              if (existing) {
+                // Overwrite stale per-canvas identity with root identity (migration).
+                await ctx.prisma.gateway.update({ where: { id: existing.id }, data: gatewayData });
               } else {
                  await ctx.prisma.gateway.create({ data: { siteId, canvasNodeId: gwNode.id, ...gatewayData } });
                 console.log('[apply.commit] auto-created Gateway', { canvasNodeId: gwNode.id, label: gatewayData.label });
@@ -888,8 +935,8 @@ export const applyRouter = router({
       }
 
       // Post-loop: auto-reparent sensor Devices to their connected gateway Device
-      // so the simulator's reconcileSiteGroup (which groups children by parentDeviceKey)
-      // sees a non-empty sensor list. Idempotent — skips already-correct rows.
+      // and auto-register simulated devices so they never appear on the claim list.
+      // Idempotent — skips already-correct rows and never modifies physically-registered rows.
       if (success) {
         try {
           const gwNodes = nodes.filter((n) => {
@@ -899,10 +946,37 @@ export const applyRouter = router({
           });
           for (const gwNode of gwNodes) {
             const gwDevice = await ctx.prisma.device.findFirst({
-               where: { siteId, canvasNodeId: gwNode.id },
+              where: { siteId, canvasNodeId: gwNode.id },
               select: { deviceKey: true },
             });
             if (!gwDevice) continue;
+
+            // Look up the Gateway row to determine whether this is a simulator gateway.
+            const gwRow = await ctx.prisma.gateway.findFirst({
+              where: { siteId, canvasNodeId: gwNode.id },
+              select: { kind: true, clientId: true },
+            });
+            const isSimGateway = gwRow?.kind === 'simulator' && Boolean(gwRow.clientId);
+
+            // Auto-register the simulator gateway Device so the bridge suppresses it
+            // from the unclaimed list (bridge matches hwid against realUuid).
+            // Silent simulated marker: registrationState=REGISTERED + simulationDesired=true.
+            // Guard: never touch a physically-registered row (REGISTERED + simulationDesired=false).
+            if (isSimGateway) {
+              await ctx.prisma.device.updateMany({
+                where: {
+                  siteId,
+                  canvasNodeId: gwNode.id,
+                  NOT: { AND: [{ registrationState: 'REGISTERED' }, { simulationDesired: false }] },
+                },
+                data: {
+                  realUuid: gwRow!.clientId,
+                  registrationState: 'REGISTERED',
+                  simulationDesired: true,
+                },
+              });
+            }
+
             const touchingEdges = edges.filter((e) => e.source === gwNode.id || e.target === gwNode.id);
             for (const edge of touchingEdges) {
               const otherNodeId = edge.source === gwNode.id ? edge.target : edge.source;
@@ -910,20 +984,72 @@ export const applyRouter = router({
               if (!otherNode) continue;
               const otherTid = String(otherNode.data?.deviceTypeId ?? '');
               const otherManifest = getDeviceType(otherTid);
-              // Only reparent sensor-like devices; skip gateway/broker/ingest/tsdb/monitoring.
+              // Only process sensor-like devices; skip gateway/broker/ingest/tsdb/monitoring.
               if (!otherManifest || otherManifest.category === 'gateway' || INFRA_CATEGORIES.has(otherManifest.category)) continue;
+
+              // Reparent sensor to its gateway.
               await ctx.prisma.device.updateMany({
                 where: {
-                   siteId,
+                  siteId,
                   canvasNodeId: otherNodeId,
                   NOT: { parentDeviceKey: gwDevice.deviceKey },
                 },
                 data: { parentDeviceKey: gwDevice.deviceKey },
               });
+
+              // Auto-register simulated sensor children with a deterministic non-hex realUuid
+              // so their lifecycle stays consistent with the gateway's simulated registration.
+              if (isSimGateway) {
+                await ctx.prisma.device.updateMany({
+                  where: {
+                    siteId,
+                    canvasNodeId: otherNodeId,
+                    NOT: { AND: [{ registrationState: 'REGISTERED' }, { simulationDesired: false }] },
+                  },
+                  data: {
+                    realUuid: `sim-${otherNodeId}`,
+                    registrationState: 'REGISTERED',
+                    simulationDesired: true,
+                  },
+                });
+              }
             }
           }
         } catch (reparentErr) {
-          console.warn('[apply.commit] post-loop sensor reparent failed', reparentErr);
+          console.warn('[apply.commit] post-loop sensor reparent/auto-register failed', reparentErr);
+        }
+      }
+
+      // Post-loop: flip infra Device rows (broker/ingest/tsdb/monitoring) to REGISTERED +
+      // simulationDesired:false whenever the site has been provisioned on the daemon.
+      // Idempotent — the OR clause is a no-op for rows already in the desired state.
+      if (success) {
+        try {
+          const provisionedBroker = await ctx.prisma.broker.findFirst({
+            where: { siteId, controlaiSiteId: { not: null } },
+          });
+          if (provisionedBroker) {
+            for (const node of nodes) {
+              const deviceTypeId = String(node.data?.deviceTypeId ?? '');
+              if (!deviceTypeId || !getDeviceType(deviceTypeId)) continue;
+              if (!isInfraDeviceType(deviceTypeId)) continue;
+              await ctx.prisma.device.updateMany({
+                where: {
+                  siteId,
+                  canvasNodeId: node.id,
+                  OR: [{ registrationState: { not: 'REGISTERED' } }, { simulationDesired: true }],
+                },
+                data: {
+                  registrationState: 'REGISTERED',
+                  registeredAt: new Date(),
+                  simulationDesired: false,
+                  brokerId: provisionedBroker.id,
+                },
+              });
+            }
+          }
+        } catch (infraRegErr) {
+          console.warn('[apply.commit] infra auto-register pass failed', infraRegErr);
         }
       }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerDeviceType, __resetRegistryForTests } from '@controlai-web/shared-types';
 import type { DiscoveredChild, RegistrationDecisions } from '@controlai-web/shared-types';
-import { proposeRegistrationMatch } from '../registration-matcher';
+import { proposeRegistrationMatch, firmwareToDeviceTypeId } from '../registration-matcher';
 
 type TestDevice = Parameters<typeof proposeRegistrationMatch>[0][number];
 
@@ -35,6 +35,50 @@ function m(id: string, firmwareTypeIds: string[]): Parameters<typeof registerDev
     firmwareTypeIds,
   } as Parameters<typeof registerDeviceType>[0];
 }
+
+function gw(id: string, firmwareTypeIds: string[]): Parameters<typeof registerDeviceType>[0] {
+  return {
+    id,
+    displayName: id,
+    manufacturer: 'test',
+    model: id,
+    category: 'gateway',
+    visual: { iconRef: 'router', accentColor: '#2563eb' },
+    ports: [
+      { id: 'rs485-1', direction: 'in', portType: 'rs485-bus', maxCount: 16, provides: [], accepts: ['rs485-uplink'] },
+      { id: 'mqtt-out', direction: 'out', portType: 'mqtt-topic', maxCount: 1, provides: ['mqtt-stream'], accepts: [] },
+    ],
+    constraints: { minIntervalMs: 100 },
+    datasheet: { certifications: [] },
+    registrationHints: { expectedChildTypeIds: [] },
+    firmwareTypeIds,
+  } as Parameters<typeof registerDeviceType>[0];
+}
+
+describe('firmwareToDeviceTypeId', () => {
+  it('resolves a gateway firmware code when category:gateway is provided', () => {
+    __resetRegistryForTests();
+    registerDeviceType(gw('gw-a', ['GW_MAIN_V1']));
+    expect(firmwareToDeviceTypeId('GW_MAIN_V1', 'gateway')).toBe('gw-a');
+  });
+
+  it('resolves a gateway firmware code when no category is provided (searches all)', () => {
+    __resetRegistryForTests();
+    registerDeviceType(gw('gw-b', ['GW_MAIN_V2']));
+    expect(firmwareToDeviceTypeId('GW_MAIN_V2')).toBe('gw-b');
+  });
+
+  it('returns null when searching with wrong category', () => {
+    __resetRegistryForTests();
+    registerDeviceType(gw('gw-c', ['GW_MAIN_V3']));
+    expect(firmwareToDeviceTypeId('GW_MAIN_V3', 'sensor')).toBeNull();
+  });
+
+  it('returns null for completely unknown code', () => {
+    __resetRegistryForTests();
+    expect(firmwareToDeviceTypeId('TOTALLY_UNKNOWN_XYZ')).toBeNull();
+  });
+});
 
 describe('proposeRegistrationMatch', () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -97,9 +141,9 @@ describe('proposeRegistrationMatch', () => {
     expect(out.confirmedMatches[0]?.resolvedDeviceTypeId).toBe('a-type');
     expect(warn).toBeDefined();
   });
-  it('MODULES_VM firmware resolves to daejak-vm device type (not unknownTypes)', () => {
+  it('MODULES_VM firmware resolves to modules-vm device type (not unknownTypes)', () => {
     __resetRegistryForTests();
-    registerDeviceType(m('daejak-vm', ['DAEJAK_VM', 'MODULES_VM']));
+    registerDeviceType(m('modules-vm', ['DAEJAK_VM', 'MODULES_VM']));
     expect(proposeRegistrationMatch([], [c('x', 'MODULES_VM')]).unknownTypes).toHaveLength(0);
     expect(proposeRegistrationMatch([], [c('x', 'DAEJAK_VM')]).unknownTypes).toHaveLength(0);
   });

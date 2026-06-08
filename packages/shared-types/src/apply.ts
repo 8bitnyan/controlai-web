@@ -79,18 +79,4 @@ export const TelemetryMessageSchema = z.object({
 
 export type TelemetryMessage = z.infer<typeof TelemetryMessageSchema>;
 
-// ─── Dashboard widget types ────────────────────────────────────────────────────
 
-export const WIDGET_TYPES = ['msg-rate-chart', 'status-board', 'last-n-messages', 'capacity-gauge', 'sensor-io-stream', 'device-signal'] as const;
-export type WidgetType = (typeof WIDGET_TYPES)[number];
-
-export const WidgetConfigSchema = z.object({
-  id: z.string(),
-  type: z.enum(WIDGET_TYPES),
-  title: z.string().optional(),
-  config: z.record(z.unknown()).default({}),
-  /** Device-signal binding — persisted inside Dashboard.layout JSON (no Prisma column). */
-  bindingV2: z.object({ deviceKey: z.string().min(1), metric: z.string().min(1) }).optional(),
-});
-
-export type WidgetConfig = z.infer<typeof WidgetConfigSchema>;

@@ -1,99 +1,86 @@
 'use client';
 
-import { useState } from 'react';
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import type { WidgetType, WidgetConfig } from '@controlai-web/shared-types';
-import { WIDGET_TYPES } from '@controlai-web/shared-types';
-import { Plus } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { WIDGET_DEFINITIONS } from '@controlai-web/shared-types';
+import type { WidgetType } from '@controlai-web/shared-types';
+import { getWidgetIcon } from '@/components/dashboard/widget-registry';
 
-const WIDGET_META: Record<WidgetType, { label: string; description: string; icon: string }> = {
-  'msg-rate-chart': {
-    label: 'Message Rate Chart',
-    description: 'Real-time echarts line chart of messages per second',
-    icon: '📈',
-  },
-  'status-board': {
-    label: 'Status Board',
-    description: 'Grid of node health indicators for this SiteGroup',
-    icon: '🔦',
-  },
-  'last-n-messages': {
-    label: 'Last Messages',
-    description: 'Table of the last 50 MQTT messages from Redis',
-    icon: '📋',
-  },
-  'capacity-gauge': {
-    label: 'Capacity Gauge',
-    description: 'Daemon instance capacity utilization gauge',
-    icon: '🌡️',
-  },
-  'sensor-io-stream': {
-    label: 'Sensor I/O Stream',
-    description: 'Live side-by-side view of simulator outbound and broker inbound messages',
-    icon: '📡',
-  },
-  'device-signal': {
-    label: 'Device Signal',
-    description: 'Live value, sparkline, and freshness indicator for a single device metric',
-    icon: '🔴',
-  },
-};
-
-interface AddWidgetDialogProps {
-  onAdd: (widget: WidgetConfig) => void;
+export interface AddWidgetDialogProps {
+  /** Controlled open state — grid/parent owns this. */
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /**
+   * Called with the selected WidgetType when the user picks a palette entry.
+   * The grid/store is responsible for constructing the full widget from registry
+   * defaults (addWidget). This component never calls addWidget directly.
+   */
+  onAdd: (type: WidgetType) => void;
 }
 
-export function AddWidgetDialog({ onAdd }: AddWidgetDialogProps) {
-  const [open, setOpen] = useState(false);
-
+/**
+ * Palette dialog that lists all available widget types from WIDGET_DEFINITIONS
+ * (single source of truth — no hardcoded list).  Selecting an entry emits the
+ * WidgetType via `onAdd` and closes the dialog.
+ */
+export function AddWidgetDialog({ open, onOpenChange, onAdd }: AddWidgetDialogProps) {
   function handleSelect(type: WidgetType) {
-    onAdd({
-      id: crypto.randomUUID(),
-      type,
-      title: WIDGET_META[type].label,
-      config: {},
-    });
-    setOpen(false);
+    onAdd(type);
+    onOpenChange(false);
   }
 
-  return (
-    <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        <Plus className="mr-2 h-4 w-4" />
-        Add widget
-      </Button>
+  const widgetTypes = Object.keys(WIDGET_DEFINITIONS) as WidgetType[];
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Add Widget</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-2">
-            {WIDGET_TYPES.map((type) => {
-              const meta = WIDGET_META[type];
-              return (
-                <button
-                  key={type}
-                  onClick={() => handleSelect(type)}
-                  className="flex w-full items-start gap-3 rounded-lg border p-3 text-left hover:bg-muted/50 transition-colors"
-                >
-                  <span className="text-xl" aria-hidden>{meta.icon}</span>
-                  <div>
-                    <div className="text-sm font-medium">{meta.label}</div>
-                    <div className="text-xs text-muted-foreground">{meta.description}</div>
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Add Widget</DialogTitle>
+          <DialogDescription className="text-muted-foreground text-sm">
+            Select a widget type to add to this tab.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {widgetTypes.map((type) => {
+            const def = WIDGET_DEFINITIONS[type];
+            const Icon = getWidgetIcon(type);
+            const { w, h } = def.defaultSize;
+
+            return (
+              <button
+                key={type}
+                onClick={() => handleSelect(type)}
+                className={cn(
+                  'flex items-start gap-3 rounded-lg border border-border p-3 text-left',
+                  'hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2',
+                  'focus-visible:ring-ring transition-colors',
+                )}
+              >
+                <span className="mt-0.5 shrink-0 text-muted-foreground">
+                  <Icon className="h-5 w-5" aria-hidden />
+                </span>
+
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-medium text-foreground">{def.label}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground line-clamp-2">
+                    {def.description}
                   </div>
-                </button>
-              );
-            })}
-          </div>
-        </DialogContent>
-      </Dialog>
-    </>
+                  <div className="mt-1 text-xs text-muted-foreground/70">
+                    Default: {w}&times;{h}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

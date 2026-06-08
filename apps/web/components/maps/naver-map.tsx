@@ -217,7 +217,7 @@ export function NaverMap({
   return (
     <div
       ref={containerRef}
-      className={cn('rounded-lg overflow-hidden', className)}
+      className={cn('isolate rounded-lg overflow-hidden', className)}
       aria-label="Naver map"
       role="application"
     />

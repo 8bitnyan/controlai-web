@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -16,7 +16,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { toast } from 'sonner';
 import { useCanvasStore } from '@/stores/canvas-store';
-import { validateConnection } from '@controlai-web/shared-types';
+import { validateConnection, getDeviceType, registerRuntimeDeviceType, type DeviceType } from '@controlai-web/shared-types';
 import DeviceNode from './nodes/device-node';
 import OrphanNode from './nodes/orphan-node';
 import { NodePalette } from './node-palette';
@@ -26,6 +26,14 @@ import { CanvasContextProvider } from './canvas-context';
 import { trpc } from '@/lib/trpc/client';
 import { RotateCcw, RotateCw, Trash2, Maximize2, Loader2, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -66,6 +74,11 @@ function toConnection(connection: Edge | Connection): Connection {
     targetHandle: connection.targetHandle ?? null,
   };
 }
+
+// Module-level sentinel: tracks the last siteGroupId for which the canvas store was reset.
+// Persists across component unmounts so returning to the same tab (remount with identical
+// siteGroupId) does NOT re-trigger the reset — only a real site change does.
+let lastResetSiteGroupId: string | null = null;
 
 export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
@@ -110,12 +123,15 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     );
   }, [devices]);
 
-  // Reset the canvas store whenever the site (siteGroupId) changes so the previous
-  // site's nodes/edges/dirty state never bleed into a different site's canvas.
-  // Without this, switching from site A (with unsaved edits) to site B would show
-  // site A's canvas indefinitely because the loadConfig effect below is gated by
-  // isDirty.
+  // Reset the canvas store only on a REAL site change (siteGroupId differs from the last
+  // reset). Same-site remounts — e.g. returning to the Canvas tab — must NOT wipe the
+  // persisted store (nodes/edges/nodeDevices) because that would briefly unbind every
+  // device's live telemetry until device.list refetches. The module-level
+  // `lastResetSiteGroupId` survives component unmount, so returning to the same tab
+  // with the same siteGroupId is detected and the reset is skipped.
   useEffect(() => {
+    if (lastResetSiteGroupId === siteGroupId) return;
+    lastResetSiteGroupId = siteGroupId;
     loadConfig([], []);
     // Clear previous site's device map here (site change) rather than inside
     // loadConfig, so same-site refetches after save don't wipe live telemetry state.
@@ -199,7 +215,7 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
   }, []);
 
   const onDrop = useCallback(
-    (event: React.DragEvent) => {
+    async (event: React.DragEvent) => {
       event.preventDefault();
       const deviceTypeId = event.dataTransfer.getData('application/reactflow-devicetypeid');
       if (!deviceTypeId) return toast.error('Unknown dropped node type');
@@ -209,12 +225,62 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
         y: event.clientY,
       });
 
+      // The client runtime registry is seeded from code manifests only; DB-derived
+      // device types (admin catalog / inferred from signal) are not present until
+      // lazily fetched. Hydrate the registry on demand before addNode asserts.
+      if (!getDeviceType(deviceTypeId)) {
+        try {
+          const version: unknown = await trpcUtils.deviceType.get.fetch({ id: deviceTypeId });
+          const manifest = (version as { manifest?: unknown }).manifest;
+          registerRuntimeDeviceType(manifest as DeviceType);
+        } catch {
+          void trpcUtils.deviceType.list.invalidate();
+          return toast.error('이 디바이스 타입은 더 이상 존재하지 않습니다. 팔레트를 새로고침했습니다.');
+        }
+      }
+
       addNode(deviceTypeId, position);
+      // trpcUtils is a stable ref from useUtils(); omit to prevent deep type inference
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     },
     [screenToFlowPosition, addNode],
   );
 
-  // Keyboard shortcuts
+  const selectedNodes = nodes.filter((n) => n.selected);
+  const selectedEdges = edges.filter((e) => (e as Edge & { selected?: boolean }).selected);
+
+  // Delete confirmation dialog
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{
+    nodes: typeof selectedNodes;
+    edges: typeof selectedEdges;
+  } | null>(null);
+
+  function handleDelete() {
+    if (selectedNodes.length === 0 && selectedEdges.length === 0) return;
+    setPendingDelete({ nodes: selectedNodes, edges: selectedEdges });
+    setDeleteDialogOpen(true);
+  }
+
+  function confirmDelete() {
+    if (pendingDelete) {
+      deleteElements({ nodes: pendingDelete.nodes, edges: pendingDelete.edges });
+    }
+    setDeleteDialogOpen(false);
+    setPendingDelete(null);
+  }
+
+  function cancelDelete() {
+    setDeleteDialogOpen(false);
+    setPendingDelete(null);
+  }
+
+  const releasedCount = (pendingDelete?.nodes ?? []).filter((node) => {
+    const device = getDeviceByCanvasNodeId(node.id);
+    return device && device.registrationState !== 'UNREGISTERED';
+  }).length;
+
+  // Keyboard shortcuts (undo/redo + delete via dialog)
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       const meta = e.metaKey || e.ctrlKey;
@@ -226,27 +292,20 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
         e.preventDefault();
         redo();
       }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !meta) {
+        const tag = (e.target as HTMLElement).tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement).isContentEditable) return;
+        handleDelete();
+      }
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [undo, redo]);
-
-  const selectedNodes = nodes.filter((n) => n.selected);
-  const selectedEdges = edges.filter((e) => (e as Edge & { selected?: boolean }).selected);
-
-  function handleDelete() {
-    const hasRegisteredNode = selectedNodes.some((node) => {
-      const device = getDeviceByCanvasNodeId(node.id);
-      return device && device.registrationState !== 'UNREGISTERED';
-    });
-
-    if (hasRegisteredNode) {
-      const confirmed = window.confirm('This device is REGISTERED. Deleting will mark it ORPHANED. Continue?');
-      if (!confirmed) return;
-    }
-
-    deleteElements({ nodes: selectedNodes, edges: selectedEdges });
-  }
+    // handleDelete is re-created on every render (reads current selectedNodes/selectedEdges
+    // via closure). Including selectedNodes/selectedEdges in deps ensures the handler is
+    // re-registered whenever the selection changes so keyboard delete always acts on the
+    // current selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [undo, redo, selectedNodes, selectedEdges]);
 
   // ApplyRun status for toolbar
   const { data: applyStatus } = trpc.provision.status.useQuery({ orgId, siteGroupId });
@@ -402,7 +461,7 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
             onConnect={(connection) => { if (handleIsValidConnection(connection)) onConnect(connection); }}
             isValidConnection={handleIsValidConnection}
             nodeTypes={NODE_TYPES}
-            deleteKeyCode={['Backspace', 'Delete']}
+            deleteKeyCode={null}
             fitView
             fitViewOptions={{ padding: 0.2 }}
             proOptions={{ hideAttribution: true }}
@@ -422,6 +481,28 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
       orgId={orgId}
       siteGroupId={siteGroupId}
     />
+
+    {/* Delete confirmation dialog */}
+    <Dialog open={deleteDialogOpen} onOpenChange={(open) => { if (!open) cancelDelete(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete selected nodes?</DialogTitle>
+          <DialogDescription>
+            {releasedCount > 0
+              ? `${releasedCount} registered ${releasedCount === 1 ? 'device' : 'devices'} will be released back to the registration list. This cannot be undone.`
+              : 'The selected nodes will be permanently removed from the canvas. This cannot be undone.'}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={cancelDelete}>
+            Cancel
+          </Button>
+          <Button variant="destructive" onClick={confirmDelete}>
+            Delete
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     </>
     </CanvasContextProvider>
   );

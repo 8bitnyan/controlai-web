@@ -297,7 +297,7 @@ describe('LiveBrokerLog', () => {
     expect(screen.getByText('필터에 맞는 메시지 없음')).toBeInTheDocument();
   });
 
-  // 9. DDATA event from a DAEJAK_VM child → labeled 'DAEJAK VM' with clean readings
+  // 9. DDATA event from a MODULES_VM child → labeled 'MODULES VM' with clean readings
   it('renders a DDATA child frame labeled with firmware manifest name and clean angX readings', () => {
     const hwid = '0B0003000F5355533936302D';
     useLiveTelemetryStore.getState().ingestRaw(
@@ -315,7 +315,7 @@ describe('LiveBrokerLog', () => {
 
     render(<LiveBrokerLog />);
 
-    expect(screen.getByText('DAEJAK VM')).toBeInTheDocument();
+    expect(screen.getByText('MODULES VM')).toBeInTheDocument();
     expect(screen.getByText(/angX=0\.588/)).toBeInTheDocument();
     expect(screen.getByText(/angY=-0\.889/)).toBeInTheDocument();
   });
@@ -354,7 +354,7 @@ describe('LiveBrokerLog', () => {
         decoded: { type: 'DAEJAK_VM' },
       });
       const result = resolveEventDevice(event, emptyLookup);
-      expect(result.name).toBe('DAEJAK VM');
+      expect(result.name).toBe('MODULES VM');
       expect(result.hwid).toBe('0B0003000F5355533936302D');
       expect(result.firmwareCode).toBe('DAEJAK_VM');
     });
@@ -362,7 +362,7 @@ describe('LiveBrokerLog', () => {
     it('uses byRealUuid displayName when matched', () => {
       const lookup: DeviceLookup = {
         byRealUuid: new Map([
-          ['ABCDEF123456789012345678', { displayName: 'My Sensor', deviceTypeId: 'daejak-vm' }],
+          ['ABCDEF123456789012345678', { displayName: 'My Sensor', deviceTypeId: 'modules-vm' }],
         ]),
         byCanvasNode: new Map(),
       };
@@ -420,7 +420,7 @@ describe('LiveBrokerLog', () => {
       const gateway = {
         deviceKey: 'gw-1',
         canvasNodeId: 'canvas-gw-1',
-        deviceTypeId: 'daejak-main',
+        deviceTypeId: 'modules-main',
         realUuid: 'AABBCCDDEEFF001122334455',
         parentDeviceKey: null,
         firmwareTypeCode: 'MAIN',
@@ -428,7 +428,7 @@ describe('LiveBrokerLog', () => {
       const child = {
         deviceKey: 'child-1',
         canvasNodeId: 'canvas-child-1',
-        deviceTypeId: 'daejak-vm',
+        deviceTypeId: 'modules-vm',
         realUuid: '0B0003000F5355533936302D',
         parentDeviceKey: 'gw-1',
         firmwareTypeCode: 'DAEJAK_VM',
@@ -446,7 +446,7 @@ describe('LiveBrokerLog', () => {
       const leaf = {
         deviceKey: 'leaf-1',
         canvasNodeId: 'canvas-leaf-1',
-        deviceTypeId: 'daejak-vm',
+        deviceTypeId: 'modules-vm',
         realUuid: 'aabbcc112233445566778899',
         parentDeviceKey: 'gw-1',
         firmwareTypeCode: null,

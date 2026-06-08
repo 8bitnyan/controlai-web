@@ -3,6 +3,7 @@ export * from './floor-plan';
 export * from './validation';
 export type { BrokerData, NodeData, NodeStatus, NodeType } from './node-types';
 export * from './apply';
+export * from './dashboard';
 export * from './gateway';
 export * from './device-types';
 export { listDeviceTypesFromCode, hydrateRegistryFromDb } from './device-types';

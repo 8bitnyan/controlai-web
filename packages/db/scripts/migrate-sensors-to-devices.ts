@@ -35,7 +35,7 @@ export async function migrateSensorsToDevices(db: PrismaClient, options: ScriptO
         data: {
           siteGroupId: gateway.siteGroupId,
           canvasNodeId: `migrated-gateway-${gateway.id}`,
-          deviceTypeId: gateway.kind.toLowerCase().includes('daejak') ? 'daejak-main-v1' : 'core-generic-gateway',
+          deviceTypeId: gateway.kind.toLowerCase().includes('daejak') || gateway.kind.toLowerCase().includes('modules') ? 'modules-main' : 'core-generic-gateway',
           shadowUuid: gateway.clientId,
           registrationState,
           realUuid: isRegistered ? gateway.clientId : null,

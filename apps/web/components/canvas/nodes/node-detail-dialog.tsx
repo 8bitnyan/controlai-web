@@ -11,6 +11,7 @@ import { useCanvasStore } from '@/stores/canvas-store';
 import { useReprovision } from '@/lib/board-cli/use-reprovision';
 import type { ProvisioningState, ProvisioningStep } from '@/lib/board-cli/provisioning-reducer';
 import { toast } from 'sonner';
+import { useRouter } from 'next/navigation';
 
 type RawPort = {
   id: string;
@@ -19,7 +20,6 @@ type RawPort = {
   provides?: string[];
   accepts?: string[];
   count?: number;
-  bundleSize?: number;
   maxCount?: number;
 };
 
@@ -57,7 +57,6 @@ interface Props {
 
 function PortRow({ port }: { port: RawPort }) {
   const count = port.count ?? 1;
-  const bundleSize = port.bundleSize ?? 1;
   const tags = Array.from(new Set([...(port.provides ?? []), ...(port.accepts ?? [])]));
   return (
     <div className="flex items-start justify-between gap-3 rounded border bg-card px-3 py-2 text-sm">
@@ -65,7 +64,6 @@ function PortRow({ port }: { port: RawPort }) {
         <div className="flex items-center gap-2">
           <span className="font-mono text-xs font-semibold">{port.id}</span>
           {count > 1 ? <Badge variant="secondary" className="text-[10px]">× {count}</Badge> : null}
-          {bundleSize > 1 ? <Badge variant="outline" className="text-[10px]">bundle×{bundleSize}</Badge> : null}
         </div>
         <div className="mt-1 text-xs text-muted-foreground">
           {port.portType ?? 'unspecified'} · max {port.maxCount ?? '—'}
@@ -134,6 +132,7 @@ type ClaimCandidate = {
   lastTopic?: string;
   hasPayload: boolean;
   payload?: unknown;
+  resolvedDeviceTypeId?: string | null;
 };
 
 function relativeTime(value: Date | string | null | undefined): string {
@@ -159,12 +158,49 @@ interface ClaimSectionProps {
 function ClaimSection({ orgId, siteGroupId, deviceKey, nodePosition, onBindSuccess }: ClaimSectionProps) {
   const utils = trpc.useUtils();
   const createNodesFromPayload = useCanvasStore((s) => s.createNodesFromPayload);
+  const router = useRouter();
 
   const { state: reprovisionState, start: startReprovision, retry: retryReprovision, cancel: cancelReprovision } = useReprovision({ orgId, siteGroupId });
 
   // hwid we're waiting to appear as org-discovered after USB reprovision finishes
   const [pendingUsbHwid, setPendingUsbHwid] = useState<string | null>(null);
   const [bindingHwid, setBindingHwid] = useState<string | null>(null);
+  const [inferringHwid, setInferringHwid] = useState<string | null>(null);
+
+  const { data: orgs } = trpc.org.list.useQuery();
+  const isSystemAdmin = Boolean(orgs?.find((m) => m.orgId === orgId)?.org.isSystemAdmin);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const inferMutation = (trpc.deviceType.inferFromSignal.useMutation as any)() as {
+    mutateAsync: (input: { hwid: string; childIdHex?: string }) => Promise<
+      | { alreadyExists: true; deviceTypeId: string }
+      | { alreadyExists: false; prefill: Record<string, unknown>; known: boolean; needsReview: boolean }
+    >;
+    isPending: boolean;
+  };
+
+  const handleInferFromSignal = async (c: ClaimCandidate) => {
+    setInferringHwid(c.hwid);
+    try {
+      const result = await inferMutation.mutateAsync({ hwid: c.hwid });
+      if (result.alreadyExists) {
+        toast.success('이미 등록된 디바이스 타입이 있습니다.', {
+          description: `Device type ID: ${result.deviceTypeId} — 해당 타입을 사용하거나 수동으로 매핑하세요.`,
+        });
+      } else {
+        if (!result.known) {
+          toast.info('미식별 신호 — 수동 등록', {
+            description: '알 수 없는 펌웨어 코드입니다. 빌더에서 신호 단위와 범위를 직접 입력하세요.',
+          });
+        }
+        router.push('/admin/device-types/new?prefill=' + encodeURIComponent(JSON.stringify(result.prefill)));
+      }
+    } catch (err) {
+      toast.error('디바이스 타입 등록 실패', { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setInferringHwid(null);
+    }
+  };
 
   const candidatesQuery = trpc.incomingDevice.listClaimCandidates.useQuery(
     { orgId, siteGroupId },
@@ -256,6 +292,23 @@ function ClaimSection({ orgId, siteGroupId, deviceKey, nodePosition, onBindSucce
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
+                {isSystemAdmin && c.firmwareTypeCode && c.resolvedDeviceTypeId == null ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2 text-xs"
+                    onClick={() => void handleInferFromSignal(c)}
+                    disabled={inferMutation.isPending && inferringHwid === c.hwid}
+                    data-testid="infer-device-type-button"
+                  >
+                    {inferMutation.isPending && inferringHwid === c.hwid ? (
+                      <Icons.Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    ) : (
+                      <Icons.Sparkles className="mr-1 h-3 w-3" />
+                    )}
+                    Create device-type from signal
+                  </Button>
+                ) : null}
                 {c.hasPayload && c.payload ? (
                   <Button
                     size="sm"
@@ -340,6 +393,61 @@ function ClaimSection({ orgId, siteGroupId, deviceKey, nodePosition, onBindSucce
   );
 }
 
+// ── Unregister section ────────────────────────────────────────────────────────
+
+interface UnregisterSectionProps {
+  orgId: string;
+  siteGroupId: string;
+  deviceKey: string;
+  onSuccess: () => void;
+}
+
+function UnregisterSection({ orgId, siteGroupId, deviceKey, onSuccess }: UnregisterSectionProps) {
+  const utils = trpc.useUtils();
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const unregisterMutation = (trpc.device.unregister.useMutation as any)({
+    onSuccess: () => {
+      toast.success('등록이 해제되었습니다. 이 디바이스는 다시 연결 후보로 표시됩니다.');
+      void utils.device.list.invalidate({ orgId, siteGroupId });
+      void utils.incomingDevice.listClaimCandidates.invalidate({ orgId, siteGroupId });
+      void utils.incomingDevice.listForSiteGroup.invalidate({ orgId, siteGroupId });
+      onSuccess();
+    },
+    onError: (err: Error) => {
+      toast.error('등록 해제 실패', { description: err.message });
+    },
+  }) as { mutate: (input: { orgId: string; deviceKey: string }) => void; isPending: boolean };
+
+  return (
+    <section data-testid="unregister-section">
+      <h3 className="mb-2 text-xs font-semibold uppercase text-muted-foreground">디바이스 등록 해제</h3>
+      <div className="rounded border border-destructive/40 bg-destructive/5 px-3 py-3 space-y-2">
+        <p className="text-xs text-muted-foreground">
+          이 디바이스는 현재 <strong>REGISTERED</strong> 상태입니다. 등록을 해제하면 연결된 물리 보드가 미등록 상태로 돌아가 다시 연결 후보로 표시됩니다.
+        </p>
+        <p className="text-xs text-muted-foreground">
+          캔버스의 노드는 그대로 유지되며, 언제든 다시 보드를 연결할 수 있습니다.
+        </p>
+        <Button
+          size="sm"
+          variant="destructive"
+          className="h-7 px-3 text-xs"
+          disabled={unregisterMutation.isPending}
+          onClick={() => unregisterMutation.mutate({ orgId, deviceKey })}
+          data-testid="unregister-button"
+        >
+          {unregisterMutation.isPending ? (
+            <Icons.Loader2 className="mr-1 h-3 w-3 animate-spin" />
+          ) : (
+            <Icons.Unplug className="mr-1 h-3 w-3" />
+          )}
+          등록 해제
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 // ── Orphan / reset-binding section ────────────────────────────────────────────
 
 interface OrphanSectionProps {
@@ -419,6 +527,12 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
     siteGroupId != null &&
     (deviceKey ?? device?.deviceKey) != null;
 
+  const showUnregisterSection =
+    device?.registrationState === 'REGISTERED' &&
+    orgId != null &&
+    siteGroupId != null &&
+    (deviceKey ?? device?.deviceKey) != null;
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
@@ -476,6 +590,16 @@ export function NodeDetailDialog({ open, onClose, manifest, data, device, identi
           {/* Reset binding — only for ORPHANED nodes when context is available */}
           {showOrphanSection ? (
             <OrphanSection
+              orgId={orgId!}
+              siteGroupId={siteGroupId!}
+              deviceKey={deviceKey ?? device!.deviceKey}
+              onSuccess={onClose}
+            />
+          ) : null}
+
+          {/* Unregister — only for REGISTERED nodes when context is available */}
+          {showUnregisterSection ? (
+            <UnregisterSection
               orgId={orgId!}
               siteGroupId={siteGroupId!}
               deviceKey={deviceKey ?? device!.deviceKey}

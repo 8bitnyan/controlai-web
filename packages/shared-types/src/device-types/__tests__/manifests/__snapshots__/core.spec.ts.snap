@@ -179,7 +179,18 @@ exports[`core manifests > registers 'core-generic-sensor' 1`] = `
   "id": "core-generic-sensor",
   "manufacturer": "ControlAI",
   "model": "GEN-SENSOR",
-  "ports": [],
+  "ports": [
+    {
+      "accepts": [],
+      "direction": "out",
+      "id": "_sensor_out",
+      "maxCount": 1,
+      "portType": "rs485-bus",
+      "provides": [
+        "rs485-uplink",
+      ],
+    },
+  ],
   "registrationHints": {
     "expectedChildTypeIds": [],
   },

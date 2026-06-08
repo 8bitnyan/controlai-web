@@ -1,4 +1,15 @@
+import { type DeviceType } from '@controlai-web/shared-types';
 import { firmwareToDeviceTypeId } from './registration-matcher';
+
+const VALID_CATEGORIES: ReadonlySet<string> = new Set([
+  'sensor', 'gateway', 'broker', 'ingest', 'tsdb', 'monitoring',
+]);
+
+function parseDeclaredCategory(raw: unknown): DeviceType['category'] | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.toLowerCase();
+  return VALID_CATEGORIES.has(lower) ? (lower as DeviceType['category']) : null;
+}
 
 export interface GatewaySpec {
   /** 24-char uppercase hex from the payload `id` field, or null when absent/unrecognized. */
@@ -9,6 +20,8 @@ export interface GatewaySpec {
   deviceTypeId: string | null;
   /** Human-readable label: firmware type code when present, otherwise `'Gateway'`. */
   label: string;
+  /** Explicit category declared by the firmware payload (`p.cat` or `p.category`), or null when absent/invalid. */
+  declaredCategory?: DeviceType['category'] | null;
 }
 
 export interface ChildSpec {
@@ -20,6 +33,8 @@ export interface ChildSpec {
   deviceTypeId: string | null;
   /** Human-readable label: firmware type code when present, otherwise first 8 chars of idHex. */
   label: string;
+  /** Explicit category declared by the firmware payload (`child.cat` or `child.category`), or null when absent/invalid. */
+  declaredCategory?: DeviceType['category'] | null;
 }
 
 export interface PayloadTopology {
@@ -60,17 +75,25 @@ function idToHex(id: unknown): string | null {
   return bytes.map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
+function toRoster(v: unknown): unknown[] | null {
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === 'object') return [v];
+  return null;
+}
+
 function extractRawChildren(payload: Record<string, unknown>): unknown[] {
   const info =
     payload.info && typeof payload.info === 'object'
       ? (payload.info as Record<string, unknown>)
       : null;
 
-  if (info && Array.isArray(info.devices)) return info.devices;
-  if (Array.isArray(payload.children)) return payload.children;
-  if (Array.isArray(payload.devices)) return payload.devices;
-  if (Array.isArray(payload.modules)) return payload.modules;
-  return [];
+  return (
+    toRoster(info?.devices) ??
+    toRoster(payload.children) ??
+    toRoster(payload.devices) ??
+    toRoster(payload.modules) ??
+    []
+  );
 }
 
 /**
@@ -94,12 +117,16 @@ export function parsePayloadTopology(payload: unknown): PayloadTopology {
   const gatewayIdHex = idToHex(p.id);
   const gatewayFirmwareCode =
     typeof p.type === 'string' && p.type.length > 0 ? p.type : null;
+  const gatewayDeclaredCategory = parseDeclaredCategory(p.cat ?? p.category);
 
   const gateway: GatewaySpec = {
     idHex: gatewayIdHex,
     firmwareTypeCode: gatewayFirmwareCode,
-    deviceTypeId: gatewayFirmwareCode ? firmwareToDeviceTypeId(gatewayFirmwareCode) : null,
+    deviceTypeId: gatewayFirmwareCode
+      ? firmwareToDeviceTypeId(gatewayFirmwareCode, gatewayDeclaredCategory ?? undefined)
+      : null,
     label: gatewayFirmwareCode ?? 'Gateway',
+    declaredCategory: gatewayDeclaredCategory,
   };
 
   const rawChildren = extractRawChildren(p);
@@ -113,12 +140,16 @@ export function parsePayloadTopology(payload: unknown): PayloadTopology {
 
     const firmwareTypeCode =
       typeof child.type === 'string' && child.type.length > 0 ? child.type : null;
+    const childDeclaredCategory = parseDeclaredCategory(child.cat ?? child.category);
 
     children.push({
       idHex,
       firmwareTypeCode,
-      deviceTypeId: firmwareTypeCode ? firmwareToDeviceTypeId(firmwareTypeCode) : null,
+      deviceTypeId: firmwareTypeCode
+        ? firmwareToDeviceTypeId(firmwareTypeCode, childDeclaredCategory ?? undefined)
+        : null,
       label: firmwareTypeCode ?? idHex.slice(0, 8),
+      declaredCategory: childDeclaredCategory,
     });
   }
 

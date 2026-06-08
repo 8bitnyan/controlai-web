@@ -4,6 +4,7 @@ import { getBrokerConfig } from './broker-registry';
 import { ensureSiteClient, onSseClientDisconnected } from './mqtt-manager';
 import { sseFanout, type SseMessageHandler } from './sse-fanout';
 import { readMessagesAfter } from './redis-writer';
+import { getRecent } from './last-value-cache';
 import { getHealthStatus } from './health';
 import { getPoolId } from '@controlai-web/api';
 import { prisma } from '@controlai-web/db';
@@ -95,6 +96,15 @@ app.get('/sites/:siteId/stream', async (c) => {
               }
             })
             .catch(() => {});
+        }
+      }
+
+      // Hydrate new connections with last-known values (no Last-Event-ID = manual reconnect)
+      if (!lastEventId) {
+        for (const pid of poolIds) {
+          for (const msg of getRecent(pid, 60_000)) {
+            send(`id: ${Date.now().toString()}\ndata: ${msg}\n\n`);
+          }
         }
       }
 

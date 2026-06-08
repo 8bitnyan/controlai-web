@@ -92,6 +92,11 @@ async function simulateSave(
     }
   }
 
+  // Fetch current device rows for all new-config nodes (mirrors router's initial findMany).
+  const currentDevices = await prisma.device.findMany({ where: {} });
+  type DeviceRow = { deviceKey: string; canvasNodeId: string; parentDeviceKey?: string | null; registrationState?: string; simulationDesired?: boolean };
+  const deviceByNodeId = new Map((currentDevices as DeviceRow[]).map((d) => [d.canvasNodeId, d]));
+
   if (!latest || (latest as { isActive?: boolean }).isActive) {
     const nextVersion = latest ? (latest as { version: number }).version + 1 : 1;
     const persisted = await prisma.nodeConfig.create({
@@ -110,18 +115,22 @@ async function simulateSave(
     const added = input.nodes.filter((n) => !prevIds.has((n as { id: string }).id));
     const removed = previousNodes.filter((n) => !newIds.has((n as { id: string }).id));
 
+    const addedIds = new Set(added.map((n) => (n as { id: string }).id));
+
     for (const node of added) {
       const parsedNode = node as { id: string; data?: { deviceTypeId?: string; config?: unknown } };
-      await prisma.device.create({
-        data: {
-          siteGroupId: input.siteGroupId,
-          canvasNodeId: parsedNode.id,
-          deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
-          config: parsedNode.data?.config ?? {},
-          simulationDesired: true,
-          registrationState: 'UNREGISTERED',
-        },
-      });
+      if (!deviceByNodeId.has(parsedNode.id)) {
+        await prisma.device.create({
+          data: {
+            siteGroupId: input.siteGroupId,
+            canvasNodeId: parsedNode.id,
+            deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
+            config: parsedNode.data?.config ?? {},
+            simulationDesired: true,
+            registrationState: 'UNREGISTERED',
+          },
+        });
+      }
     }
 
     for (const node of removed) {
@@ -134,12 +143,24 @@ async function simulateSave(
         },
       });
       if (!found) continue;
-      const device = found as { deviceKey: string; registrationState: string };
-      if (device.registrationState === 'UNREGISTERED') {
-        await prisma.device.delete({ where: { deviceKey: device.deviceKey } });
-      } else {
-        await prisma.device.update({ where: { deviceKey: device.deviceKey }, data: { registrationState: 'ORPHANED' } });
-      }
+      const device = found as { deviceKey: string };
+      await prisma.device.delete({ where: { deviceKey: device.deviceKey } });
+    }
+
+    // Self-heal: existing-config nodes whose device row went missing.
+    for (const node of input.nodes) {
+      const parsedNode = node as { id: string; data?: { deviceTypeId?: string } };
+      if (addedIds.has(parsedNode.id)) continue;
+      if (deviceByNodeId.has(parsedNode.id)) continue;
+      await prisma.device.create({
+        data: {
+          siteGroupId: input.siteGroupId,
+          canvasNodeId: parsedNode.id,
+          deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
+          simulationDesired: true,
+          registrationState: 'UNREGISTERED',
+        },
+      });
     }
 
     return persisted;
@@ -156,18 +177,22 @@ async function simulateSave(
   const added = input.nodes.filter((n) => !prevIds.has((n as { id: string }).id));
   const removed = previousNodes.filter((n) => !newIds.has(n.id));
 
+  const addedIds = new Set(added.map((n) => (n as { id: string }).id));
+
   for (const node of added) {
     const parsedNode = node as { id: string; data?: { deviceTypeId?: string; config?: unknown } };
-    await prisma.device.create({
-      data: {
-        siteGroupId: input.siteGroupId,
-        canvasNodeId: parsedNode.id,
-        deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
-        config: parsedNode.data?.config ?? {},
-        simulationDesired: true,
-        registrationState: 'UNREGISTERED',
-      },
-    });
+    if (!deviceByNodeId.has(parsedNode.id)) {
+      await prisma.device.create({
+        data: {
+          siteGroupId: input.siteGroupId,
+          canvasNodeId: parsedNode.id,
+          deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
+          config: parsedNode.data?.config ?? {},
+          simulationDesired: true,
+          registrationState: 'UNREGISTERED',
+        },
+      });
+    }
   }
 
   for (const node of removed) {
@@ -180,12 +205,24 @@ async function simulateSave(
       },
     });
     if (!found) continue;
-    const device = found as { deviceKey: string; registrationState: string };
-    if (device.registrationState === 'UNREGISTERED') {
-      await prisma.device.delete({ where: { deviceKey: device.deviceKey } });
-    } else {
-      await prisma.device.update({ where: { deviceKey: device.deviceKey }, data: { registrationState: 'ORPHANED' } });
-    }
+    const device = found as { deviceKey: string };
+    await prisma.device.delete({ where: { deviceKey: device.deviceKey } });
+  }
+
+  // Self-heal: existing-config nodes whose device row went missing.
+  for (const node of input.nodes) {
+    const parsedNode = node as { id: string; data?: { deviceTypeId?: string } };
+    if (addedIds.has(parsedNode.id)) continue;
+    if (deviceByNodeId.has(parsedNode.id)) continue;
+    await prisma.device.create({
+      data: {
+        siteGroupId: input.siteGroupId,
+        canvasNodeId: parsedNode.id,
+        deviceTypeId: parsedNode.data?.deviceTypeId ?? 'core-generic-sensor',
+        simulationDesired: true,
+        registrationState: 'UNREGISTERED',
+      },
+    });
   }
 
   return persisted;
@@ -414,14 +451,14 @@ describe('nodeConfig router', () => {
       expect(arg.data.canvasNodeId).toBe('n1');
     });
 
-    it('soft-deletes removed registered devices', async () => {
+    it('hard-deletes removed registered devices (releasing any linked board)', async () => {
       const prisma = makeNodeConfigPrisma({
         nodeConfigFindFirst: { id: 'nc-1', version: 1, isActive: false, nodes: [{ id: 'n1' }] },
       });
       vi.mocked(prisma.device.findUnique).mockResolvedValue({ deviceKey: 'dev-1', registrationState: 'REGISTERED' });
       await simulateSave(prisma, { siteGroupId: 'sg-1', orgId: 'org-1', nodes: [], edges: [] });
-      expect(prisma.device.update).toHaveBeenCalledOnce();
-      expect(prisma.device.delete).not.toHaveBeenCalled();
+      expect(prisma.device.delete).toHaveBeenCalledOnce();
+      expect(prisma.device.update).not.toHaveBeenCalled();
     });
 
     it('hard-deletes removed unregistered devices', async () => {
@@ -434,14 +471,72 @@ describe('nodeConfig router', () => {
       expect(prisma.device.update).not.toHaveBeenCalled();
     });
 
-    it('does no device mutations when node diff is empty', async () => {
+    it('does no device mutations when node diff is empty and device row exists', async () => {
       const prisma = makeNodeConfigPrisma({
         nodeConfigFindFirst: { id: 'nc-1', version: 1, isActive: false, nodes: [{ id: 'n1' }] },
+        // Provide the existing device row so the heal pass finds it and skips creation.
+        deviceFindMany: [{ deviceKey: 'dev-1', canvasNodeId: 'n1', parentDeviceKey: null }],
       });
       await simulateSave(prisma, { siteGroupId: 'sg-1', orgId: 'org-1', nodes: [{ id: 'n1' }], edges: [] });
       expect(prisma.device.create).not.toHaveBeenCalled();
       expect(prisma.device.update).not.toHaveBeenCalled();
       expect(prisma.device.delete).not.toHaveBeenCalled();
+    });
+
+    it('self-heals a node present in both configs whose Device row is missing', async () => {
+      // n1 is in previous config AND new config, but deviceFindMany returns []
+      // (Device row was lost). Save should recreate it.
+      const prisma = makeNodeConfigPrisma({
+        nodeConfigFindFirst: {
+          id: 'nc-1',
+          version: 1,
+          isActive: false,
+          nodes: [{ id: 'n1', data: { deviceTypeId: 'core-generic-sensor' } }],
+        },
+        deviceFindMany: [], // no existing device rows
+      });
+      await simulateSave(prisma, {
+        siteGroupId: 'sg-1',
+        orgId: 'org-1',
+        nodes: [{ id: 'n1', data: { deviceTypeId: 'core-generic-sensor' } }],
+        edges: [],
+      });
+      // Device row must be recreated via the heal pass (not the added-diff path,
+      // since n1 is present in both prev and new).
+      expect(prisma.device.create).toHaveBeenCalledOnce();
+      const arg = vi.mocked(prisma.device.create).mock.calls[0]![0] as { data: { canvasNodeId: string; simulationDesired: boolean } };
+      expect(arg.data.canvasNodeId).toBe('n1');
+      expect(arg.data.simulationDesired).toBe(true);
+    });
+
+    it('does NOT overwrite an existing REGISTERED device row on save', async () => {
+      // n1 has a REGISTERED device (real board). Save must not call create or update on it.
+      const prisma = makeNodeConfigPrisma({
+        nodeConfigFindFirst: {
+          id: 'nc-1',
+          version: 1,
+          isActive: false,
+          nodes: [{ id: 'n1', data: { deviceTypeId: 'core-generic-sensor' } }],
+        },
+        deviceFindMany: [
+          {
+            deviceKey: 'real-board-key',
+            canvasNodeId: 'n1',
+            parentDeviceKey: null,
+            registrationState: 'REGISTERED',
+            simulationDesired: false,
+          },
+        ],
+      });
+      await simulateSave(prisma, {
+        siteGroupId: 'sg-1',
+        orgId: 'org-1',
+        nodes: [{ id: 'n1', data: { deviceTypeId: 'core-generic-sensor' } }],
+        edges: [],
+      });
+      // The existing REGISTERED row must be untouched.
+      expect(prisma.device.create).not.toHaveBeenCalled();
+      expect(prisma.device.update).not.toHaveBeenCalled();
     });
   });
 

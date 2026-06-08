@@ -51,8 +51,8 @@ describe('canvas connection validation', () => {
     expect(toast.error).toHaveBeenCalled();
   });
 
-  it('returns TAG_MISMATCH code from validator', () => {
-    vi.spyOn(sharedTypes, 'validateConnection').mockReturnValueOnce({ ok: false, code: 'TAG_MISMATCH', reason: 'No compatible tags between source provides and target accepts' });
+  it('returns INVALID_CATEGORY_PAIR code from validator', () => {
+    vi.spyOn(sharedTypes, 'validateConnection').mockReturnValueOnce({ ok: false, code: 'INVALID_CATEGORY_PAIR', reason: 'sensor cannot connect to tsdb' });
     const result = validateCanvasConnection({
       connection: { source: 'a', target: 'b', sourceHandle: null, targetHandle: null },
       nodes: [
@@ -62,7 +62,7 @@ describe('canvas connection validation', () => {
       edges: [],
     });
     expect(result.ok).toBe(false);
-    if (!result.ok && 'code' in result) expect(result.code).toBe('TAG_MISMATCH');
+    if (!result.ok && 'code' in result) expect(result.code).toBe('INVALID_CATEGORY_PAIR');
   });
 
   it('returns DIRECTION_MISMATCH code from validator', () => {

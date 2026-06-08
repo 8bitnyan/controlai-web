@@ -18,6 +18,8 @@
     "db:studio": "prisma studio",
     "db:migrate-devices": "tsx scripts/migrate-sensors-to-devices.ts",
     "db:backfill-gateway-keys": "tsx scripts/backfill-gateway-device-keys.ts",
+    "db:unregister-all": "tsx --env-file=.env scripts/unregister-all-registered-devices.ts",
+    "db:release-orphaned-boards": "tsx --env-file=.env scripts/release-orphaned-boards.ts",
     "test": "vitest run",
     "postinstall": "prisma generate"
   },

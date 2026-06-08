@@ -6,6 +6,7 @@ import { normalizeDecodedInbound } from '@controlai-web/shared-types';
 import { prisma } from '@controlai-web/db';
 import { sseFanout } from './sse-fanout';
 import { writeMessage } from './redis-writer';
+import { recordLast } from './last-value-cache';
 
 interface PoolClientState {
   client: MqttClient;
@@ -89,16 +90,27 @@ function idBufferToHex(value: unknown): string | null {
  * Each child is normalized to its own self-contained snippet so the UI can
  * render the same `type`/payload viewer for it as for the parent.
  */
-function extractChildren(parsed: unknown, parentHwid: string): Array<{ hwid: string; snippet: Record<string, unknown> }> {
+/**
+ * Normalise a roster field that may be either an array of children OR a single
+ * child object (the CBOR encoder collapses a one-element list to a bare struct
+ * when deviceCNT===1). Returns null when the value is absent/nullish.
+ */
+function toRoster(v: unknown): unknown[] | null {
+  if (Array.isArray(v)) return v;
+  if (v && typeof v === 'object') return [v];
+  return null;
+}
+
+export function extractChildren(parsed: unknown, parentHwid: string): Array<{ hwid: string; snippet: Record<string, unknown> }> {
   if (!parsed || typeof parsed !== 'object') return [];
   const decoded = parsed as Record<string, unknown>;
 
   const info = decoded.info && typeof decoded.info === 'object' ? (decoded.info as Record<string, unknown>) : null;
   const candidate =
-    (info && Array.isArray(info.devices) ? info.devices : null) ??
-    (Array.isArray(decoded.children) ? decoded.children : null) ??
-    (Array.isArray(decoded.devices) ? decoded.devices : null) ??
-    (Array.isArray(decoded.modules) ? decoded.modules : null);
+    (info ? toRoster(info.devices) : null) ??
+    toRoster(decoded.children) ??
+    toRoster(decoded.devices) ??
+    toRoster(decoded.modules);
   if (!candidate) return [];
 
   const out: Array<{ hwid: string; snippet: Record<string, unknown> }> = [];
@@ -263,6 +275,7 @@ function createClient(poolId: string, config: BrokerConfig): void {
     );
 
     sseFanout.emit(poolId, message);
+    recordLast(poolId, message);
     void writeMessage(poolId, topic, parsed);
 
     // ── Discovery / persistence: fire-and-forget, never gates live emit ──────

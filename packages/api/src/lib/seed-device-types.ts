@@ -9,9 +9,9 @@ function toPrismaCategory(c: string): DeviceTypeCategory {
 export async function seedDeviceTypesFromCode(prisma: PrismaClient): Promise<void> {
   const manifests = listDeviceTypesFromCode();
   for (const manifest of manifests) {
+    const category = toPrismaCategory(manifest.category);
     const existing = await prisma.deviceType.findUnique({ where: { id: manifest.id } });
     if (existing && existing.source !== 'BUILTIN') continue;
-    const category = toPrismaCategory(manifest.category);
     await prisma.deviceType.upsert({
       where: { id: manifest.id },
       update: { category, displayName: manifest.displayName, manufacturer: manifest.manufacturer, model: manifest.model, currentVersion: '1.0', source: 'BUILTIN' },

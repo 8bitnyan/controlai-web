@@ -14,9 +14,9 @@ describe('DeviceTypeSchema', () => {
   it('invalid id regex fails', () => expect(() => DeviceTypeSchema.parse({ ...base, id: 'Bad_Id' })).toThrow());
   it('sensor without defaultSignal fails', () => expect(() => DeviceTypeSchema.parse({ ...base, defaultSignal: undefined })).toThrow());
   it('sensor with non-out port passes under tag model', () => expect(() => DeviceTypeSchema.parse({ ...base, ports: [{ ...base.ports[0], direction: 'in' }] })).not.toThrow());
-  it('broker without mqtt-stream provider fails', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'broker', defaultSignal: undefined, ports: [] })).toThrow());
+  it('broker without specific provider passes (category-adjacency model)', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'broker', defaultSignal: undefined, ports: [] })).not.toThrow());
   it('broker with defaultSignal fails', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'broker' })).toThrow());
-  it('gateway without rs485/mqtt fails', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'gateway', defaultSignal: undefined, ports: [{ ...base.ports[0], portType: 'analog-input' }] })).toThrow());
+  it('gateway with any port passes (no portType requirement)', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'gateway', defaultSignal: undefined, ports: [{ ...base.ports[0], portType: 'analog-input' }] })).not.toThrow());
   it('ingest with ports passes', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'ingest', defaultSignal: undefined })).not.toThrow());
   it('tsdb with ports passes', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'tsdb', defaultSignal: undefined })).not.toThrow());
   it('monitoring with ports passes', () => expect(() => DeviceTypeSchema.parse({ ...base, category: 'monitoring', defaultSignal: undefined })).not.toThrow());

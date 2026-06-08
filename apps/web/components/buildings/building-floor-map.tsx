@@ -7,9 +7,11 @@
  * draggable floor pins. Pinning uses percent coordinates (pinX/pinY 0–100)
  * — the same coordinate convention as device placement in the floor-plan editor.
  *
- * - Drag a pin → calls floorPlan.setBuildingPin to persist the new position.
- * - Click a pin → navigates to the floor's editor page.
- * - No image yet → shows an upload prompt.
+ * - Drag an **unplaced** floor row from the page's "Floors" list onto the image
+ *   → pins it at the drop coordinates (dataTransfer key: 'application/floor-plan-id').
+ * - Drag a **placed** pin → repositions it (calls floorPlan.setBuildingPin).
+ * - Click a placed pin → navigates to the floor's editor page.
+ * - No image yet → shows an upload prompt; dropzone is suppressed.
  */
 
 import React, { useCallback, useRef, useState } from 'react';
@@ -57,6 +59,7 @@ export function BuildingFloorMap({
   const containerRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [localPins, setLocalPins] = useState<Map<string, { x: number; y: number }>>(new Map());
+  const [isDropTarget, setIsDropTarget] = useState(false);
 
   const setBuildingPin = trpc.floorPlan.setBuildingPin.useMutation({
     onSuccess: () => {
@@ -156,12 +159,79 @@ export function BuildingFloorMap({
 
   const placedFloors = floors.filter((f) => f.pinX != null && f.pinY != null);
 
+  function computePercentCoords(clientX: number, clientY: number): { x: number; y: number } | null {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return {
+      x: Math.min(100, Math.max(0, ((clientX - rect.left) / rect.width) * 100)),
+      y: Math.min(100, Math.max(0, ((clientY - rect.top) / rect.height) * 100)),
+    };
+  }
+
+  function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
+    if (!e.dataTransfer.types.includes('application/floor-plan-id')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  }
+
+  function handleDragEnter(e: React.DragEvent<HTMLDivElement>) {
+    if (!e.dataTransfer.types.includes('application/floor-plan-id')) return;
+    e.preventDefault();
+    setIsDropTarget(true);
+  }
+
+  function handleDragLeave(e: React.DragEvent<HTMLDivElement>) {
+    // Only clear when leaving the container itself, not its children
+    if (containerRef.current && !containerRef.current.contains(e.relatedTarget as Node | null)) {
+      setIsDropTarget(false);
+    }
+  }
+
+  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDropTarget(false);
+    const floorPlanId = e.dataTransfer.getData('application/floor-plan-id');
+    if (!floorPlanId) return;
+    const coords = computePercentCoords(e.clientX, e.clientY);
+    if (!coords) return;
+    // Optimistically show pin immediately
+    setLocalPins((prev) => new Map(prev).set(floorPlanId, { x: coords.x, y: coords.y }));
+    setBuildingPin.mutate(
+      { orgId, floorPlanId, pinX: coords.x, pinY: coords.y },
+      {
+        onSuccess: () => {
+          setLocalPins((prev) => {
+            const next = new Map(prev);
+            next.delete(floorPlanId);
+            return next;
+          });
+          // onPinUpdated is already invoked by the mutation-level onSuccess
+        },
+        onError: () => {
+          setLocalPins((prev) => {
+            const next = new Map(prev);
+            next.delete(floorPlanId);
+            return next;
+          });
+        },
+      },
+    );
+  }
+
   return (
     <div
       ref={containerRef}
-      className={cn('relative select-none overflow-hidden rounded-xl border border-border bg-muted/10', className)}
+      className={cn(
+        'relative select-none overflow-hidden rounded-xl border bg-muted/10 transition-all',
+        isDropTarget ? 'border-blue-400 ring-2 ring-blue-400/50' : 'border-border',
+        className,
+      )}
       style={{ cursor: dragging ? 'grabbing' : 'default' }}
       aria-label="Building floor map"
+      onDragOver={handleDragOver}
+      onDragEnter={handleDragEnter}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
     >
       {/* Building image */}
       <Image
@@ -173,6 +243,15 @@ export function BuildingFloorMap({
         draggable={false}
         priority
       />
+
+      {/* Drop target overlay hint */}
+      {isDropTarget && (
+        <div className="absolute inset-0 bg-blue-500/10 pointer-events-none flex items-center justify-center">
+          <p className="text-blue-600 text-sm font-medium bg-background/80 backdrop-blur-sm rounded-lg px-3 py-1.5 border border-blue-400/50">
+            Drop to place floor here
+          </p>
+        </div>
+      )}
 
       {/* Floor pins */}
       {placedFloors.map((floor) => {
@@ -205,11 +284,7 @@ export function BuildingFloorMap({
             }}
           >
             {/* Pin label bubble */}
-            <div
-              className={cn(
-                'flex flex-col items-center pointer-events-none',
-              )}
-            >
+            <div className="flex flex-col items-center pointer-events-none">
               <div
                 className={cn(
                   'flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-white shadow-md border-2 border-white transition-all',
@@ -234,12 +309,6 @@ export function BuildingFloorMap({
         );
       })}
 
-      {/* Unplaced hint */}
-      {floors.length > 0 && placedFloors.length < floors.length && (
-        <div className="absolute bottom-2 right-2 bg-background/80 backdrop-blur-sm rounded-md px-2 py-1 text-xs text-muted-foreground border border-border">
-          {floors.length - placedFloors.length} floor{floors.length - placedFloors.length !== 1 ? 's' : ''} unplaced
-        </div>
-      )}
     </div>
   );
 }

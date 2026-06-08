@@ -28,8 +28,9 @@ const USER_ID = 'cmpt8ft580000j4thw97pn2t2';
  * The sensor registry only covers child types; gateways need explicit mapping.
  */
 const GATEWAY_FIRMWARE_MAP: Record<string, string> = {
-  DAEJAK_MAIN_V1: 'daejak-main-v1',
-  DAEJAK_MAIN: 'daejak-main-v1',
+  MODULES_MAIN: 'modules-main',
+  DAEJAK_MAIN_V1: 'modules-main',
+  DAEJAK_MAIN: 'modules-main',
 };
 const FALLBACK_GATEWAY_TYPE = 'core-generic-main-gateway';
 

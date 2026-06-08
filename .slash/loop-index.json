@@ -36,6 +36,42 @@
       "changeId": "add-building-plan-hierarchy",
       "batchId": "ralph_20260605-111048-spec-add-building-plan-hierarchy",
       "startedAt": "2026-06-05T02:10:50.128Z"
+    },
+    {
+      "runId": "20260605-174531-spec-add-canvas-device-unregister",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260605-174531-spec-add-canvas-device-unregister/.slash/ralph/20260605-174531-spec-add-canvas-device-unregister",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260605-174531-spec-add-canvas-device-unregister",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "add-canvas-device-unregister",
+      "batchId": "ralph_20260605-174531-spec-add-canvas-device-unregister",
+      "startedAt": "2026-06-05T08:45:33.787Z"
+    },
+    {
+      "runId": "20260608-174639-spec-add-broker-provisioning-library",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260608-174639-spec-add-broker-provisioning-library/.slash/ralph/20260608-174639-spec-add-broker-provisioning-library",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260608-174639-spec-add-broker-provisioning-library",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "add-broker-provisioning-library",
+      "batchId": "ralph_20260608-174639-spec-add-broker-provisioning-library",
+      "startedAt": "2026-06-08T08:46:41.573Z"
+    },
+    {
+      "runId": "20260608-205804-spec-add-broker-provisioning-library",
+      "root": "ralph",
+      "runDir": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260608-205804-spec-add-broker-provisioning-library/.slash/ralph/20260608-205804-spec-add-broker-provisioning-library",
+      "worktree": "/Users/8bitnyan/Documents/ThinkTank/controlai-web.ralph-20260608-205804-spec-add-broker-provisioning-library",
+      "convergence": true,
+      "mode": "stateless",
+      "subMode": "spec",
+      "changeId": "add-broker-provisioning-library",
+      "batchId": "ralph_20260608-205804-spec-add-broker-provisioning-library",
+      "startedAt": "2026-06-08T11:58:05.714Z"
     }
   ]
 }

@@ -7,6 +7,7 @@ function makePrisma() {
     project: { findFirst: vi.fn(), create: vi.fn() },
     controlaiInstance: { findFirst: vi.fn() },
     site: { findFirst: vi.fn(), create: vi.fn() },
+    gateway: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
   };
   const prisma = {
     broker: { findFirst: vi.fn() },

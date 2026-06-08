@@ -90,6 +90,20 @@ describe('translateLegacyTopic', () => {
     const msg = await translateLegacyTopic('modules/G/NDATA/J', payload);
     expect(msg?.payload).toEqual({ value: 7 });
   });
+
+  it('resolves physical gateway topic: modules/{groupId}/NDATA/{HWID} via Gateway.clientId=HWID', async () => {
+    // Simulates the physical board clientId = normalized hwid (uppercased hex)
+    // This is the path upsertPhysicalGatewayForBoard enables for real devices.
+    const PHYSICAL_HWID = '2E0042001351353230363438';
+    const DEVICE_KEY = 'cklm1q2r3000a01abcdef5678';
+    findFirst.mockResolvedValueOnce({ deviceKey: DEVICE_KEY } as never);
+    const payload = cborEncode({ ts: 100, vars: { temp: 22.5 } });
+    const msg = await translateLegacyTopic(`modules/tenant-123/NDATA/${PHYSICAL_HWID}`, payload);
+    expect(msg).not.toBeNull();
+    expect(msg?.deviceKey).toBe(DEVICE_KEY);
+    expect(msg?.dataType).toBe('data');
+    expect(findFirst).toHaveBeenCalledWith({ where: { clientId: PHYSICAL_HWID }, select: { deviceKey: true } });
+  });
 });
 
 describe('formatNewTopic', () => {

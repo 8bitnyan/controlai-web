@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { diffManifest } from '../device-type-diff';
 
+const basePort = { id: 'p1', direction: 'out' as const, maxCount: 2, accepts: ['a'], provides: ['b'] };
 const base = {
   category: 'sensor',
-  ports: [{ id: 'p1', direction: 'out' as const, maxCount: 2, accepts: ['a'], provides: ['b'] }],
+  ports: [basePort],
 };
 
 describe('diffManifest', () => {
@@ -32,26 +33,26 @@ describe('diffManifest', () => {
   });
 
   it('detects direction_flipped', () => {
-    const result = diffManifest(base, { ...base, ports: [{ ...base.ports[0], direction: 'in' }] }, '1.2');
+    const result = diffManifest(base, { ...base, ports: [{ ...basePort, direction: 'in' as const }] }, '1.2');
     expect(result.issues.some((x) => x.kind === 'direction_flipped')).toBe(true);
   });
 
   it('detects accepts_narrowed', () => {
-    const oldM = { ...base, ports: [{ ...base.ports[0], accepts: ['a', 'b'] }] };
-    const newM = { ...base, ports: [{ ...base.ports[0], accepts: ['a'] }] };
+    const oldM = { ...base, ports: [{ ...basePort, accepts: ['a', 'b'] }] };
+    const newM = { ...base, ports: [{ ...basePort, accepts: ['a'] }] };
     const result = diffManifest(oldM, newM, '1.2');
     expect(result.issues.some((x) => x.kind === 'accepts_narrowed')).toBe(true);
   });
 
   it('detects provides_narrowed', () => {
-    const oldM = { ...base, ports: [{ ...base.ports[0], provides: ['a', 'b'] }] };
-    const newM = { ...base, ports: [{ ...base.ports[0], provides: ['a'] }] };
+    const oldM = { ...base, ports: [{ ...basePort, provides: ['a', 'b'] }] };
+    const newM = { ...base, ports: [{ ...basePort, provides: ['a'] }] };
     const result = diffManifest(oldM, newM, '1.2');
     expect(result.issues.some((x) => x.kind === 'provides_narrowed')).toBe(true);
   });
 
   it('detects capacity_reduced', () => {
-    const result = diffManifest(base, { ...base, ports: [{ ...base.ports[0], maxCount: 1 }] }, '1.2');
+    const result = diffManifest(base, { ...base, ports: [{ ...basePort, maxCount: 1 }] }, '1.2');
     expect(result.issues.some((x) => x.kind === 'capacity_reduced')).toBe(true);
   });
 

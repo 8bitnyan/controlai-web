@@ -1,4 +1,4 @@
-import { listDeviceTypes, type DiscoveredChild, type MatchPlan, type RegistrationDecisions } from '@controlai-web/shared-types';
+import { listDeviceTypes, type DeviceType, type DiscoveredChild, type MatchPlan, type RegistrationDecisions } from '@controlai-web/shared-types';
 
 type MatcherDevice = {
   deviceKey: string;
@@ -8,8 +8,16 @@ type MatcherDevice = {
   portBindings: unknown;
 };
 
-export function firmwareToDeviceTypeId(firmwareTypeCode: string): string | null {
-  const candidates = listDeviceTypes({ category: 'sensor' })
+/**
+ * Resolves a firmware type code to a registered DeviceType id.
+ *
+ * When `category` is provided, the search is scoped to that category only.
+ * When omitted, all categories are searched — this is the correct default
+ * for callers that do not yet know the category (e.g. topology parsing).
+ */
+export function firmwareToDeviceTypeId(firmwareTypeCode: string, category?: DeviceType['category']): string | null {
+  const all = category ? listDeviceTypes({ category }) : listDeviceTypes();
+  const candidates = all
     .filter((m) => m.firmwareTypeIds.includes(firmwareTypeCode))
     .map((m) => m.id)
     .sort();

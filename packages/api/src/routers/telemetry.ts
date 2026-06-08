@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { router, orgProcedure } from '../trpc';
 import { callDaemon, DaemonError } from '../lib/daemon-client';
 import { resolveInstanceForOrg } from '../lib/resolve-instance-for-org';
+import { resolveDaemonRowKey } from '../lib/resolve-daemon-row-key';
 
 /**
  * A single time-series reading row from the daemon TSDB.
@@ -158,10 +159,30 @@ export const telemetryRouter = router({
             }),
           },
         );
-        const rows: Reading[] = (raw ?? []).flatMap((r) => {
+        const rawRows: Reading[] = (raw ?? []).flatMap((r) => {
           const reading = toReading(r);
           return reading ? [reading] : [];
         });
+
+        const devices = await ctx.prisma.device.findMany({
+          where: { siteId: input.siteId },
+          select: { deviceKey: true, realUuid: true, canvasNodeId: true },
+        });
+        const byNode = new Map<string, string>();
+        const byUuid = new Map<string, string>();
+        for (const d of devices) {
+          if (d.canvasNodeId && d.deviceKey) byNode.set(d.canvasNodeId, d.deviceKey);
+          if (d.realUuid && d.deviceKey) byUuid.set(d.realUuid, d.deviceKey);
+        }
+
+        const rows: Reading[] = rawRows.map((r) => {
+          const resolution = resolveDaemonRowKey(r.sensorId, r.deviceKey, byNode, byUuid);
+          if (!resolution) return r;
+          const remapped: Reading = { deviceKey: resolution.deviceKey, value: r.value, ts: r.ts };
+          if (resolution.resolvedSensorId !== undefined) remapped.sensorId = resolution.resolvedSensorId;
+          return remapped;
+        });
+
         return { available: true as const, rows };
       } catch (err) {
         if (err instanceof DaemonError && err.statusCode === 404) {

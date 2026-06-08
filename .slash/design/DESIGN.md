@@ -27,3 +27,4 @@ For page-specific deviations and feature designs, see:
 - [Sidebar Nav: All Sites](./sidebar-nav-all-sites.md)
 - [Korean Typography](./korean-typography.md)
 - [Plans & Buildings Hierarchy](./plans-buildings-hierarchy.md)
+- [TSDB Catalog Sidebar](./tsdb-catalog-sidebar.md)

@@ -14,7 +14,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { BreakingChangeModal } from './breaking-change-modal';
 import { trpc } from '@/lib/trpc/client';
 import { PortSectionsEditor } from './port-sections-editor';
-import { TagChipInput } from '@/components/ui/tag-chip-input';
 import { ConfigSchemaFieldBuilder } from './config-schema-field-builder';
 import { NodeLivePreview } from './node-live-preview';
 import { DeviceTypeSchema } from '@controlai-web/shared-types';
@@ -23,7 +22,7 @@ import IconPicker from '@/components/ui/icon-picker';
 import { DeviceTypeMultiSelect } from './device-type-multi-select';
 
 const DEFAULT_NEW_VALUE: any = { id: '', displayName: '', manufacturer: '', model: '', category: 'sensor', source: 'CUSTOM', tags: [], ports: [], defaultSignal: undefined, visual: { icon: 'Cpu', color: '#6366f1' }, constraints: { minIntervalMs: 100 }, registrationHints: { expectedChildTypeIds: [] }, configSchema: { fields: [] }, displayNameI18n: { ko: '', en: '' } };
-const sections = ['identity', 'ports', 'tags-connections', 'visual', 'default-signal', 'constraints', 'config-schema', 'i18n', 'history'] as const;
+const sections = ['identity', 'ports', 'visual', 'default-signal', 'constraints', 'config-schema', 'i18n', 'history'] as const;
 
 function Field({ label, hint, children, className }: { label: string; hint?: string; children: React.ReactNode; className?: string }) {
   return (
@@ -38,7 +37,9 @@ function Field({ label, hint, children, className }: { label: string; hint?: str
 export function DeviceTypeEditor({ mode, initialValue }: { mode: 'new' | 'edit'; initialValue: any; knownTags?: string[] }) {
   const router = useRouter();
   const normalizedInitial = useMemo(() => {
-    if (mode === 'new') return DEFAULT_NEW_VALUE;
+    // No prefill (empty initialValue in new mode) — return blank defaults unchanged.
+    if (mode === 'new' && !initialValue?.id) return DEFAULT_NEW_VALUE;
+    // Prefill manifest (new mode with an id) or edit mode: normalize iconRef→icon, accentColor→color.
     const m = initialValue?.manifest ?? initialValue;
     return { ...m, visual: { icon: m?.visual?.icon ?? m?.visual?.iconRef ?? 'Cpu', color: m?.visual?.color ?? m?.visual?.accentColor ?? '#6366f1' }, displayNameI18n: { ko: m?.displayNameI18n?.ko ?? '', en: m?.displayNameI18n?.en ?? '', ...(m?.displayNameI18n ?? {}) } };
   }, [initialValue, mode]);
@@ -48,7 +49,7 @@ export function DeviceTypeEditor({ mode, initialValue }: { mode: 'new' | 'edit';
   const value = useWatch({ control: form.control });
   useFieldArray({ control: form.control, name: 'ports' });
   const [open, setOpen] = useState(false);
-  const [openSections, setOpenSections] = useState(['identity', 'ports', 'tags-connections']);
+  const [openSections, setOpenSections] = useState(['identity', 'ports']);
   const [issues, setIssues] = useState<any[]>([]);
   const createMutation = trpc.deviceType.create.useMutation();
   const updateMutation = trpc.deviceType.update.useMutation();
@@ -60,7 +61,6 @@ export function DeviceTypeEditor({ mode, initialValue }: { mode: 'new' | 'edit';
     const sectionFieldMap: Record<string, string[]> = {
       identity: ['id', 'displayName', 'manufacturer', 'model', 'category', 'source'],
       ports: ['ports'],
-      'tags-connections': ['tags'],
       visual: ['visual'],
       'default-signal': ['defaultSignal'],
       constraints: ['constraints', 'registrationHints'],
@@ -142,7 +142,6 @@ export function DeviceTypeEditor({ mode, initialValue }: { mode: 'new' | 'edit';
             <Accordion type="multiple" value={openSections} onValueChange={setOpenSections}>
               <AccordionItem className="rounded-lg border bg-card" value="identity" id="section-identity"><AccordionTrigger className="px-5 py-4 text-base font-semibold">Identity</AccordionTrigger><AccordionContent className="space-y-5 px-5 pb-5 pt-1"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label="id"><Input {...form.register('id')} /></Field><Field label="displayName"><Input {...form.register('displayName')} /></Field><Field label="manufacturer"><Input {...form.register('manufacturer')} /></Field><Field label="model"><Input {...form.register('model')} /></Field><Field label="category" className="sm:col-span-2"><Select value={value?.category} onValueChange={(next) => form.setValue('category', next)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{['sensor', 'gateway', 'broker', 'ingest', 'tsdb', 'monitoring'].map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent></Select></Field><Field label="source" className="sm:col-span-2"><Input readOnly value={value?.source ?? ''} /></Field></div></AccordionContent></AccordionItem>
               <AccordionItem className="rounded-lg border bg-card" value="ports" id="section-ports"><AccordionTrigger className="px-5 py-4 text-base font-semibold">Ports</AccordionTrigger><AccordionContent className="px-5 pb-5 pt-1"><PortSectionsEditor /></AccordionContent></AccordionItem>
-              <AccordionItem className="rounded-lg border bg-card" value="tags-connections" id="section-tags-connections"><AccordionTrigger className="px-5 py-4 text-base font-semibold">Tags & Connections</AccordionTrigger><AccordionContent className="space-y-5 px-5 pb-5 pt-1"><Field label="Tags" hint="Top-level tags categorize this device type (e.g., 'industrial', 'vibration')."><TagChipInput value={value?.tags ?? []} onChange={(next) => form.setValue('tags', next)} /></Field></AccordionContent></AccordionItem>
               <AccordionItem className="rounded-lg border bg-card" value="visual" id="section-visual"><AccordionTrigger className="px-5 py-4 text-base font-semibold">Visual</AccordionTrigger><AccordionContent className="space-y-5 px-5 pb-5 pt-1"><div className="grid grid-cols-1 gap-4 sm:grid-cols-2"><Field label="icon" hint="Pick a Lucide icon"><IconPicker value={value?.visual?.icon ?? 'Cpu'} onChange={(name) => form.setValue('visual.icon', name)} /></Field><Field label="color"><div className="flex items-center gap-2"><Input type="color" className="h-10 w-14 p-1" value={value?.visual?.color ?? '#6366f1'} onChange={(e) => form.setValue('visual.color', e.target.value)} /><Input {...form.register('visual.color')} /></div></Field></div></AccordionContent></AccordionItem>
               {value?.category === 'sensor' ? (
                 <AccordionItem className="rounded-lg border bg-card" value="default-signal" id="section-default-signal">

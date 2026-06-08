@@ -1,9 +1,9 @@
 import { TRPCError } from '@trpc/server';
-import { observable } from '@trpc/server/observable';
+import { observable, type Observable } from '@trpc/server/observable';
 import { z } from 'zod';
 import { SignJWT } from 'jose';
 import { router, orgProcedure, protectedProcedure } from '../trpc';
-import { onDeviceTypeChanged } from '../lib/event-bus';
+import { onDeviceTypeChanged, type DeviceTypeChangedEvent } from '../lib/event-bus';
 
 // Warn at startup if STREAM_JWT_SECRET is absent.
 if (!process.env.STREAM_JWT_SECRET) {
@@ -61,8 +61,8 @@ export const streamRouter = router({
         : `${SIMULATOR_PUBLIC_URL}/sitegroups/${sg.id}/inbound`;
       return { token, expiresAt: new Date(exp * 1000).toISOString(), streamUrl };
     }),
-  deviceTypeOnChanged: protectedProcedure.subscription(() => {
-    return observable((emit) => {
+  deviceTypeOnChanged: protectedProcedure.subscription((): Observable<DeviceTypeChangedEvent, unknown> => {
+    return observable<DeviceTypeChangedEvent>((emit) => {
       const off = onDeviceTypeChanged((event) => {
         emit.next(event);
       });
