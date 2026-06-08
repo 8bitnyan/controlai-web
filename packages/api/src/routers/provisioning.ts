@@ -89,6 +89,30 @@ const BrokerRefInput = OrgProjectInput.extend({
 
 export const provisioningRouter = router({
   // -------------------------------------------------------------------------
+  // Site helpers — used by canvas callers that have siteGroupId but need projectId
+  // -------------------------------------------------------------------------
+  /**
+   * Resolve the `projectId` that owns a given `siteGroupId` (Site row).
+   * The canvas context carries `siteGroupId`; `projectId` is required by all
+   * provisioning procedures. This endpoint bridges the gap for canvas callers.
+   */
+  resolveProjectIdFromSite: orgProcedure
+    .input(z.object({ orgId: z.string().min(1), siteGroupId: z.string().min(1) }))
+    .query(async ({ ctx, input }) => {
+      const site = await ctx.prisma.site.findUnique({
+        where: { id: input.siteGroupId },
+        select: { projectId: true, project: { select: { orgId: true } } },
+      });
+      if (!site || site.project.orgId !== input.orgId) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Site not found or access denied',
+        });
+      }
+      return { projectId: site.projectId };
+    }),
+
+  // -------------------------------------------------------------------------
   // Module catalog
   // -------------------------------------------------------------------------
   modules: router({
@@ -121,13 +145,19 @@ export const provisioningRouter = router({
       }),
 
     /**
-     * List provisioned brokers for an org (optionally filtered by projectId).
+     * List provisioned brokers for an org (optionally filtered by projectId and/or canvasNodeId).
      */
     list: orgProcedure
-      .input(OrgProjectInput.extend({ projectId: z.string().optional() }))
+      .input(
+        OrgProjectInput.extend({
+          projectId: z.string().optional(),
+          canvasNodeId: z.string().optional(),
+        }),
+      )
       .query(async ({ ctx, input }) => {
         const where: Record<string, unknown> = { orgId: input.orgId };
         if (input.projectId) where['projectId'] = input.projectId;
+        if (input.canvasNodeId) where['canvasNodeId'] = input.canvasNodeId;
 
         return ctx.prisma.provisionedBroker.findMany({
           where,
@@ -161,6 +191,8 @@ export const provisioningRouter = router({
           env: z.enum(['prod', 'staging', 'dev']).default('prod'),
           subdomain: z.string().min(1),
           config: z.record(z.unknown()).default({}),
+          /** Optional canvas node to link this provisioned broker to (enables canvas node resolution). */
+          canvasNodeId: z.string().optional(),
         }),
       )
       .mutation(async ({ ctx, input }) => {
@@ -190,13 +222,26 @@ export const provisioningRouter = router({
           orgId: input.orgId,
           userId: ctx.userId,
           action: 'provisioning.broker.provision',
-          metadata: { moduleId: input.moduleId, projectId: input.projectId, env: input.env },
+          metadata: {
+            moduleId: input.moduleId,
+            projectId: input.projectId,
+            env: input.env,
+            canvasNodeId: input.canvasNodeId ?? null,
+          },
         });
 
         // Spec: "a ProvisionedBroker record is returned or referenced".
         // If the module returned a recordId, fetch the persisted record and include it in the
         // response so the caller can immediately use the provisionedBrokerId in lifecycle calls.
         if (result.recordId) {
+          // Persist canvasNodeId linkage if provided (the module creates the row without it).
+          if (input.canvasNodeId) {
+            await ctx.prisma.provisionedBroker.update({
+              where: { id: result.recordId },
+              data: { canvasNodeId: input.canvasNodeId },
+            });
+          }
+
           const brokerRecord = await ctx.prisma.provisionedBroker.findUnique({
             where: { id: result.recordId },
           });

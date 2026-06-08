@@ -29,12 +29,23 @@ vi.mock('@controlai-web/shared-types', () => ({
   }),
 }));
 
-vi.mock('../canvas-context', () => ({ useCanvasContext: () => ({ orgId: 'o1', siteGroupId: 's1' }) }));
+vi.mock('../canvas-context', () => ({
+  useCanvasContext: () => ({ orgId: 'o1', siteGroupId: 's1', projectId: 'proj-1' }),
+}));
+
+vi.mock('../nodes/broker-provisioning-panel', () => ({
+  BrokerProvisioningPanel: () => null,
+}));
 
 vi.mock('@/lib/trpc/client', () => ({
   trpc: {
     deviceType: { get: { useQuery: () => ({ data: undefined }) } },
     broker: { list: { useQuery: () => ({ data: [] }) } },
+    provisioning: {
+      broker: {
+        list: { useQuery: () => ({ data: [], refetch: vi.fn() }) },
+      },
+    },
   },
 }));
 

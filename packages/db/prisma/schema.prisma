@@ -662,6 +662,9 @@ model ProvisionedBroker {
   env             String          // "prod" | "staging" | "dev"
   status          ProvisionStatus @default(PROVISIONING)
 
+  /// Canvas node this broker is bound to (nullable — API-only brokers have no canvas node)
+  canvasNodeId    String?
+
   /// Module-specific configuration (validated by the module's Zod schema at call time)
   config          Json
 
@@ -684,5 +687,6 @@ model ProvisionedBroker {
   @@index([orgId])
   @@index([projectId])
   @@index([orgId, projectId, moduleId, env])
+  @@index([orgId, projectId, canvasNodeId])
   @@index([status])
 }

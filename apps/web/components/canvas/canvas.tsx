@@ -326,7 +326,7 @@ export function Canvas({ orgId, projectId, siteGroupId, siteId }: CanvasProps) {
     : node);
 
   return (
-    <CanvasContextProvider orgId={orgId} siteGroupId={siteGroupId}>
+    <CanvasContextProvider orgId={orgId} siteGroupId={siteGroupId} projectId={projectId}>
     <>
     <div className="flex h-full min-h-[600px] flex-col gap-0">
       {/* Toolbar */}

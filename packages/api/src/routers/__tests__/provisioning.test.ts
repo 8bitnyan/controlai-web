@@ -64,6 +64,9 @@ const PROJECT_ID = 'proj-001';
 const BROKER_ID = 'broker-rec-001';
 const now = new Date();
 
+const CANVAS_NODE_ID = 'canvas-node-broker-001';
+const SITE_GROUP_ID = 'site-grp-001';
+
 const BASE_BROKER_RECORD = {
   id: BROKER_ID,
   orgId: ORG_ID,
@@ -71,6 +74,7 @@ const BASE_BROKER_RECORD = {
   moduleId: 'mqtt/emqx',
   env: 'prod',
   status: 'RUNNING',
+  canvasNodeId: null,
   config: { imageTag: '5.10', tlsEnabled: true },
   ecsServiceName: 'emqx-svc',
   ecsTaskArn: 'arn:aws:ecs:us-east-1:123:task-definition/emqx:1',
@@ -94,6 +98,15 @@ function makePrisma() {
       findMany: vi.fn().mockResolvedValue([BASE_BROKER_RECORD]),
       // findUnique returns the full record; used by provision (recordId lookup), get, start, stop, etc.
       findUnique: vi.fn().mockResolvedValue(BASE_BROKER_RECORD),
+      update: vi.fn().mockImplementation(({ data }: { data: Record<string, unknown> }) =>
+        Promise.resolve({ ...BASE_BROKER_RECORD, ...data }),
+      ),
+    },
+    site: {
+      findUnique: vi.fn().mockResolvedValue({
+        projectId: PROJECT_ID,
+        project: { orgId: ORG_ID },
+      }),
     },
     auditLog: {
       create: vi.fn().mockResolvedValue({}),
@@ -166,6 +179,77 @@ describe('provisioning.broker.list', () => {
         where: expect.objectContaining({ orgId: ORG_ID, projectId: PROJECT_ID }),
       }),
     );
+  });
+
+  it('filters by canvasNodeId when provided', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.list({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      canvasNodeId: CANVAS_NODE_ID,
+    });
+    expect(prisma.provisionedBroker.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          orgId: ORG_ID,
+          projectId: PROJECT_ID,
+          canvasNodeId: CANVAS_NODE_ID,
+        }),
+      }),
+    );
+  });
+
+  it('omits canvasNodeId from where clause when not provided', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.list({ orgId: ORG_ID });
+    const callArg = prisma.provisionedBroker.findMany.mock.calls[0]?.[0] as
+      | { where?: Record<string, unknown> }
+      | undefined;
+    expect(callArg?.where).not.toHaveProperty('canvasNodeId');
+  });
+});
+
+describe('provisioning.resolveProjectIdFromSite', () => {
+  it('resolves projectId for a valid siteGroupId', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.resolveProjectIdFromSite({
+      orgId: ORG_ID,
+      siteGroupId: SITE_GROUP_ID,
+    });
+    expect(prisma.site.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: SITE_GROUP_ID } }),
+    );
+    expect(result).toMatchObject({ projectId: PROJECT_ID });
+  });
+
+  it('rejects with FORBIDDEN when site belongs to a different org', async () => {
+    const prisma = makePrisma();
+    prisma.site.findUnique.mockResolvedValueOnce({
+      projectId: PROJECT_ID,
+      project: { orgId: 'other-org' },
+    });
+    const caller = makeCallerAs(prisma);
+    await expect(
+      caller.provisioning.resolveProjectIdFromSite({
+        orgId: ORG_ID,
+        siteGroupId: SITE_GROUP_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('rejects with FORBIDDEN when site does not exist', async () => {
+    const prisma = makePrisma();
+    prisma.site.findUnique.mockResolvedValueOnce(null);
+    const caller = makeCallerAs(prisma);
+    await expect(
+      caller.provisioning.resolveProjectIdFromSite({
+        orgId: ORG_ID,
+        siteGroupId: SITE_GROUP_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 
@@ -281,6 +365,67 @@ describe('provisioning.broker.provision', () => {
         config: {},
       }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('persists canvasNodeId on the ProvisionedBroker record when provided', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+      canvasNodeId: CANVAS_NODE_ID,
+    });
+    // The router should call update() to persist the canvasNodeId
+    expect(prisma.provisionedBroker.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: BROKER_ID },
+        data: expect.objectContaining({ canvasNodeId: CANVAS_NODE_ID }),
+      }),
+    );
+    // The returned record reflects the canvasNodeId via the subsequent findUnique
+    expect(result.provisionedBroker).not.toBeNull();
+  });
+
+  it('does NOT call update() when canvasNodeId is omitted (API-only provision)', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+      // canvasNodeId intentionally omitted
+    });
+    expect(prisma.provisionedBroker.update).not.toHaveBeenCalled();
+  });
+
+  it('includes canvasNodeId in the audit log metadata when provided', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+      canvasNodeId: CANVAS_NODE_ID,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'provisioning.broker.provision',
+          metadata: expect.objectContaining({ canvasNodeId: CANVAS_NODE_ID }),
+        }),
+      }),
+    );
   });
 });
 
