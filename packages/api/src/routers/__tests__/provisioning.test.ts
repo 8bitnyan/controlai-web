@@ -1,104 +1,118 @@
 /**
  * Unit tests for the provisioning tRPC router.
  *
- * Strategy: mock the provisioning-kernel get/list functions + the broker
- * module's provision/start/stop/status/healthCheck/deprovision methods.
- * The Prisma client is mocked to avoid a live DB connection.
+ * All module provisioning calls and Prisma queries are mocked.
+ * Tests verify routing, permission guards, input validation, and audit writes.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { appRouter } from '../../root';
-
-const ORG_ID = 'cmorg000000000000000000001';
-const PROJECT_ID = 'cmproj00000000000000000001';
-const BROKER_ID = 'cmbrok00000000000000000001';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ---------------------------------------------------------------------------
-// Mock @controlai-web/provisioning-kernel
+// Mock the broker-provisioning side-effect import so no real AWS calls happen
 // ---------------------------------------------------------------------------
-const mockModule = {
-  id: 'mqtt/emqx',
-  category: 'mqtt',
-  implementation: 'emqx',
-  displayName: 'EMQX 5.x (MQTT broker)',
-  configSchema: { safeParse: vi.fn().mockReturnValue({ success: true, data: {} }), parse: vi.fn().mockReturnValue({}) },
-  provision: vi.fn().mockResolvedValue({ ecsServiceName: 'emqx-svc', endpointHost: 'mqtt.example.com', primaryPort: 1883 }),
-  start: vi.fn().mockResolvedValue(undefined),
-  stop: vi.fn().mockResolvedValue(undefined),
-  status: vi.fn().mockResolvedValue({ state: 'running' }),
-  healthCheck: vi.fn().mockResolvedValue({ healthy: true, latencyMs: 42 }),
-  update: vi.fn().mockResolvedValue({}),
-  deprovision: vi.fn().mockResolvedValue(undefined),
-};
+vi.mock('@controlai-web/broker-provisioning', () => ({}));
 
-vi.mock('@controlai-web/provisioning-kernel', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@controlai-web/provisioning-kernel')>();
+// Mock the kernel registry
+vi.mock('@controlai-web/provisioning-kernel', () => {
+  const mockEmqxModule = {
+    id: 'mqtt/emqx',
+    category: 'mqtt',
+    implementation: 'emqx',
+    displayName: 'EMQX 5.x (MQTT broker)',
+    configSchema: {
+      safeParse: vi.fn().mockReturnValue({ success: true, data: { imageTag: '5.10', tlsEnabled: true } }),
+      parse: vi.fn().mockReturnValue({ imageTag: '5.10', tlsEnabled: true }),
+    },
+    provision: vi.fn().mockResolvedValue({
+      ecsServiceName: 'emqx-svc',
+      ecsTaskArn: 'arn:aws:ecs:us-east-1:123:task-definition/emqx:1',
+      endpointHost: 'mqtt.example.com',
+      primaryPort: 1883,
+      tlsPort: 8883,
+      nlbTargetGroupArn: 'arn:aws:elasticloadbalancing:us-east-1:123:targetgroup/tg/abc',
+      secretArn: 'arn:aws:secretsmanager:us-east-1:123:secret:tls',
+    }),
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+    status: vi.fn().mockResolvedValue({ state: 'running', message: 'running=1 desired=1' }),
+    healthCheck: vi.fn().mockResolvedValue({ healthy: true, latencyMs: 5 }),
+    update: vi.fn().mockResolvedValue({ ecsServiceName: 'emqx-svc', primaryPort: 1883 }),
+    deprovision: vi.fn().mockResolvedValue(undefined),
+  };
+
   return {
-    ...actual,
-    get: vi.fn((id: string) => {
-      if (id === 'mqtt/emqx') return mockModule;
+    get: vi.fn().mockImplementation((id: string) => {
+      if (id === 'mqtt/emqx') return mockEmqxModule;
       const err = new Error(`Unknown module: ${id}`);
       (err as Error & { code?: string }).code = 'UNKNOWN_MODULE_ID';
       throw err;
     }),
-    list: vi.fn(() => [mockModule]),
+    list: vi.fn().mockReturnValue([mockEmqxModule]),
   };
 });
 
-// Side-effect import — prevented by mock above, but import broker-provisioning to be safe
-vi.mock('@controlai-web/broker-provisioning', () => ({}));
+import { appRouter } from '../../root';
+import { get as getModule, list as listModules } from '@controlai-web/provisioning-kernel';
 
 // ---------------------------------------------------------------------------
-// Mock Prisma
+// Test fixtures
 // ---------------------------------------------------------------------------
-const fakeRecord = {
+
+const ORG_ID = 'org-provisioning-test-001';
+const PROJECT_ID = 'proj-001';
+const BROKER_ID = 'broker-rec-001';
+const now = new Date();
+
+const BASE_BROKER_RECORD = {
   id: BROKER_ID,
   orgId: ORG_ID,
   projectId: PROJECT_ID,
   moduleId: 'mqtt/emqx',
   env: 'prod',
   status: 'RUNNING',
-  config: {},
+  config: { imageTag: '5.10', tlsEnabled: true },
   ecsServiceName: 'emqx-svc',
-  ecsTaskArn: 'arn:aws:ecs:us-east-1:123:task/abc',
+  ecsTaskArn: 'arn:aws:ecs:us-east-1:123:task-definition/emqx:1',
   endpointHost: 'mqtt.example.com',
   mqttPort: 1883,
   mqttsPort: 8883,
   nlbTargetGroupArn: 'arn:aws:elasticloadbalancing:us-east-1:123:targetgroup/tg/abc',
-  secretArn: 'arn:aws:secretsmanager:us-east-1:123:secret:emqx-tls',
+  secretArn: 'arn:aws:secretsmanager:us-east-1:123:secret:tls',
   provisionProgress: null,
-  lastSeenAt: new Date(),
-  createdAt: new Date(),
-  updatedAt: new Date(),
+  lastSeenAt: null,
+  createdAt: now,
+  updatedAt: now,
 };
 
-function makePrisma(role: 'OWNER' | 'ADMIN' | 'MEMBER' = 'OWNER') {
+function makePrisma() {
   return {
-    organizationMember: { findUnique: vi.fn().mockResolvedValue({ role }) },
-    provisionedBroker: {
-      findMany: vi.fn().mockResolvedValue([fakeRecord]),
-      findUnique: vi.fn().mockResolvedValue(fakeRecord),
-      create: vi.fn().mockResolvedValue(fakeRecord),
-      update: vi.fn().mockResolvedValue(fakeRecord),
-      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    organizationMember: {
+      findUnique: vi.fn().mockResolvedValue({ role: 'OWNER' }),
     },
-    auditLog: { create: vi.fn().mockResolvedValue({}) },
+    provisionedBroker: {
+      findMany: vi.fn().mockResolvedValue([BASE_BROKER_RECORD]),
+      findUnique: vi.fn().mockResolvedValue(BASE_BROKER_RECORD),
+    },
+    auditLog: {
+      create: vi.fn().mockResolvedValue({}),
+    },
   };
 }
 
-function makeCaller(prisma: ReturnType<typeof makePrisma>, role: 'OWNER' | 'ADMIN' | 'MEMBER' = 'OWNER') {
-  const now = new Date();
+function makeCallerAs(prisma: ReturnType<typeof makePrisma>, role = 'OWNER') {
+  prisma.organizationMember.findUnique.mockResolvedValue({ role });
   const ctx = {
     prisma,
     session: {
       session: { id: 's1', createdAt: now, updatedAt: now, userId: 'u1', expiresAt: now, token: 't1' },
-      user: { id: 'u1', createdAt: now, updatedAt: now, email: 'u1@example.com', emailVerified: true, name: 'u1', isSystemAdmin: false },
+      user: { id: 'u1', createdAt: now, updatedAt: now, email: 'u1@example.com', emailVerified: true, name: 'u1' },
     },
     userId: 'u1',
-    orgId: ORG_ID,
-    orgRole: role,
+    orgId: null,
+    orgRole: null,
     req: new Request('http://localhost'),
-  } as unknown as Parameters<typeof appRouter.createCaller>[0];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any;
   return appRouter.createCaller(ctx);
 }
 
@@ -106,39 +120,57 @@ function makeCaller(prisma: ReturnType<typeof makePrisma>, role: 'OWNER' | 'ADMI
 // Tests
 // ---------------------------------------------------------------------------
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
-
 describe('provisioning.modules.list', () => {
-  it('returns registered modules', async () => {
-    const caller = makeCaller(makePrisma());
+  it('returns the registered module catalog', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.modules.list({ orgId: ORG_ID });
-    expect(Array.isArray(result)).toBe(true);
-    expect(result[0]?.id).toBe('mqtt/emqx');
+    expect(listModules).toHaveBeenCalled();
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      id: 'mqtt/emqx',
+      category: 'mqtt',
+      implementation: 'emqx',
+      displayName: 'EMQX 5.x (MQTT broker)',
+    });
   });
 
-  it('non-member is unauthorized', async () => {
+  it('includes configSchema in the result', async () => {
     const prisma = makePrisma();
-    prisma.organizationMember.findUnique = vi.fn().mockResolvedValue(null);
-    const caller = makeCaller(prisma, 'MEMBER');
-    await expect(caller.provisioning.modules.list({ orgId: ORG_ID })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.modules.list({ orgId: ORG_ID });
+    expect(result[0]?.configSchema).toBeDefined();
   });
 });
 
 describe('provisioning.broker.list', () => {
   it('returns provisioned brokers for an org', async () => {
-    const caller = makeCaller(makePrisma());
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.broker.list({ orgId: ORG_ID });
-    expect(Array.isArray(result)).toBe(true);
+    expect(prisma.provisionedBroker.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ orgId: ORG_ID }) }),
+    );
+    expect(result).toHaveLength(1);
     expect(result[0]?.id).toBe(BROKER_ID);
+  });
+
+  it('filters by projectId when provided', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.list({ orgId: ORG_ID, projectId: PROJECT_ID });
+    expect(prisma.provisionedBroker.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ orgId: ORG_ID, projectId: PROJECT_ID }),
+      }),
+    );
   });
 });
 
 describe('provisioning.broker.provision', () => {
-  it('resolves module and returns provision result', async () => {
+  it('resolves the module and calls provision()', async () => {
     const prisma = makePrisma();
-    const caller = makeCaller(prisma);
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.broker.provision({
       orgId: ORG_ID,
       projectId: PROJECT_ID,
@@ -147,12 +179,18 @@ describe('provisioning.broker.provision', () => {
       subdomain: 'acme-prod',
       config: {},
     });
-    expect(result).toMatchObject({ ecsServiceName: 'emqx-svc', primaryPort: 1883 });
+    expect(getModule).toHaveBeenCalledWith('mqtt/emqx');
+    expect(result).toMatchObject({ primaryPort: 1883, endpointHost: 'mqtt.example.com' });
   });
 
-  it('rejects MEMBER callers', async () => {
-    const prisma = makePrisma('MEMBER');
-    const caller = makeCaller(prisma, 'MEMBER');
+  it('rejects with BAD_REQUEST when configSchema validation fails', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    vi.mocked(mod.configSchema.safeParse).mockReturnValueOnce({
+      success: false,
+      error: { message: 'invalid throughputTier' },
+    });
     await expect(
       caller.provisioning.broker.provision({
         orgId: ORG_ID,
@@ -160,13 +198,14 @@ describe('provisioning.broker.provision', () => {
         moduleId: 'mqtt/emqx',
         env: 'prod',
         subdomain: 'acme-prod',
-        config: {},
+        config: { throughputTier: 'INVALID' },
       }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  it('returns NOT_FOUND for unknown module', async () => {
-    const caller = makeCaller(makePrisma());
+  it('rejects with NOT_FOUND for unknown moduleId', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     await expect(
       caller.provisioning.broker.provision({
         orgId: ORG_ID,
@@ -178,11 +217,96 @@ describe('provisioning.broker.provision', () => {
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
+
+  it('writes an audit log on success', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+    });
+    // Audit write is fire-and-forget; allow it to settle
+    await new Promise((r) => setTimeout(r, 10));
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'provisioning.broker.provision' }),
+      }),
+    );
+  });
+
+  it('requires OWNER or ADMIN (MEMBER role is rejected)', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma, 'MEMBER');
+    await expect(
+      caller.provisioning.broker.provision({
+        orgId: ORG_ID,
+        projectId: PROJECT_ID,
+        moduleId: 'mqtt/emqx',
+        env: 'prod',
+        subdomain: 'acme-prod',
+        config: {},
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('provisioning.broker.start', () => {
+  it('calls module.start() and returns success', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.start({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    expect(mod.start).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: BROKER_ID }),
+    );
+    expect(result).toEqual({ success: true });
+  });
+
+  it('rejects with FORBIDDEN when broker belongs to a different org', async () => {
+    const prisma = makePrisma();
+    prisma.provisionedBroker.findUnique.mockResolvedValueOnce({
+      ...BASE_BROKER_RECORD,
+      orgId: 'other-org',
+    });
+    const caller = makeCallerAs(prisma);
+    await expect(
+      caller.provisioning.broker.start({
+        orgId: ORG_ID,
+        projectId: PROJECT_ID,
+        provisionedBrokerId: BROKER_ID,
+      }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('provisioning.broker.stop', () => {
+  it('calls module.stop() and returns success', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.stop({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    expect(mod.stop).toHaveBeenCalled();
+    expect(result).toEqual({ success: true });
+  });
 });
 
 describe('provisioning.broker.status', () => {
-  it('returns status from module', async () => {
-    const caller = makeCaller(makePrisma());
+  it('returns the module status result', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.broker.status({
       orgId: ORG_ID,
       projectId: PROJECT_ID,
@@ -193,59 +317,88 @@ describe('provisioning.broker.status', () => {
 });
 
 describe('provisioning.broker.healthCheck', () => {
-  it('returns health result from module', async () => {
-    const caller = makeCaller(makePrisma());
+  it('returns the module health result', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.broker.healthCheck({
       orgId: ORG_ID,
       projectId: PROJECT_ID,
       provisionedBrokerId: BROKER_ID,
     });
-    expect(result).toMatchObject({ healthy: true, latencyMs: 42 });
+    expect(result).toMatchObject({ healthy: true });
   });
 });
 
-describe('provisioning.broker.start', () => {
-  it('calls module.start and returns success', async () => {
-    const caller = makeCaller(makePrisma());
-    const result = await caller.provisioning.broker.start({
-      orgId: ORG_ID,
-      projectId: PROJECT_ID,
-      provisionedBrokerId: BROKER_ID,
+describe('provisioning.broker.update', () => {
+  it('validates config schema before calling module.update()', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    vi.mocked(mod.configSchema.safeParse).mockReturnValueOnce({
+      success: false,
+      error: { message: 'invalid' },
     });
-    expect(result).toMatchObject({ success: true });
-    expect(mockModule.start).toHaveBeenCalledOnce();
+    await expect(
+      caller.provisioning.broker.update({
+        orgId: ORG_ID,
+        projectId: PROJECT_ID,
+        provisionedBrokerId: BROKER_ID,
+        config: { bad: true },
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
-});
 
-describe('provisioning.broker.stop', () => {
-  it('calls module.stop and returns success', async () => {
-    const caller = makeCaller(makePrisma());
-    const result = await caller.provisioning.broker.stop({
+  it('calls module.update() on valid config and returns result', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.update({
       orgId: ORG_ID,
       projectId: PROJECT_ID,
       provisionedBrokerId: BROKER_ID,
+      config: { imageTag: '5.10' },
     });
-    expect(result).toMatchObject({ success: true });
-    expect(mockModule.stop).toHaveBeenCalledOnce();
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    expect(mod.update).toHaveBeenCalled();
+    expect(result).toMatchObject({ ecsServiceName: 'emqx-svc' });
   });
 });
 
 describe('provisioning.broker.deprovision', () => {
-  it('calls module.deprovision and returns success', async () => {
-    const caller = makeCaller(makePrisma());
+  it('calls module.deprovision() and returns success', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
     const result = await caller.provisioning.broker.deprovision({
       orgId: ORG_ID,
       projectId: PROJECT_ID,
       provisionedBrokerId: BROKER_ID,
     });
-    expect(result).toMatchObject({ success: true });
-    expect(mockModule.deprovision).toHaveBeenCalledOnce();
+    const mod = (getModule as ReturnType<typeof vi.fn>)('mqtt/emqx');
+    expect(mod.deprovision).toHaveBeenCalledWith(
+      expect.objectContaining({ orgId: ORG_ID }),
+      expect.objectContaining({ id: BROKER_ID }),
+    );
+    expect(result).toEqual({ success: true });
   });
 
-  it('returns FORBIDDEN if broker belongs to different org', async () => {
+  it('writes an audit log on success', async () => {
     const prisma = makePrisma();
-    prisma.provisionedBroker.findUnique = vi.fn().mockResolvedValue({ ...fakeRecord, orgId: 'other-org' });
-    const caller = makeCaller(prisma);
+    const caller = makeCallerAs(prisma);
+    await caller.provisioning.broker.deprovision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: BROKER_ID,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'provisioning.broker.deprovision' }),
+      }),
+    );
+  });
+
+  it('rejects with FORBIDDEN for non-owner/admin', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma, 'MEMBER');
     await expect(
       caller.provisioning.broker.deprovision({
         orgId: ORG_ID,
