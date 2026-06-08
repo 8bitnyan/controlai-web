@@ -608,3 +608,48 @@ model RegistrationProposal {
   @@index([gatewayDeviceKey, state])
   @@index([expiresAt])
 }
+
+// ─── Broker provisioning (parallel layer – separate from Broker/Site) ─────────
+
+enum ProvisionStatus {
+  PROVISIONING
+  RUNNING
+  STOPPED
+  UPDATING
+  DEPROVISIONING
+  DELETED
+  FAILED
+}
+
+model ProvisionedBroker {
+  id              String          @id @default(cuid())
+  orgId           String
+  projectId       String
+  moduleId        String          // e.g. "mqtt/emqx"
+  env             String          // "prod" | "staging" | "dev"
+  status          ProvisionStatus @default(PROVISIONING)
+
+  /// Module-specific configuration (validated by the module's Zod schema at call time)
+  config          Json
+
+  // Runtime handles — populated by the module after provision()
+  ecsServiceName  String          @default("")
+  ecsTaskArn      String          @default("")
+  endpointHost    String?
+  mqttPort        Int?
+  mqttsPort       Int?
+  nlbTargetGroupArn String?
+  secretArn       String?
+
+  /// Provisioning progress log (mirrors ControlaiInstance.provisionProgress shape)
+  provisionProgress Json?         // { stage: string, percent: number, log: Array<{ ts: string, message: string }> }
+
+  lastSeenAt      DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([orgId])
+  @@index([projectId])
+  @@index([orgId, projectId, moduleId, env])
+  @@index([status])
+}

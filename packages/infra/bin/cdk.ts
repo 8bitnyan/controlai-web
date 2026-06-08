@@ -90,4 +90,34 @@ new ssm.StringParameter(ingressStack, 'CloudMapServiceIdParam', {
   stringValue: ingressStack.cloudMapServiceId,
 });
 
+// ─── MQTT NLB SSM parameters ─────────────────────────────────────────────────
+// Used by the broker-provisioning module to create per-broker target groups
+// and to expose the NLB DNS name as the MQTT endpoint.
+// Cost note: NLBs are billed per LCU-hour; the MQTT NLB is separate from the
+// existing ALB so ALB costs are unchanged.
+
+new ssm.StringParameter(ingressStack, 'MqttNlbArnParam', {
+  parameterName: '/controlai/infra/MQTT_NLB_ARN',
+  stringValue: ingressStack.mqttNlb.loadBalancerArn,
+  description: 'ARN of the Network Load Balancer serving MQTT TCP traffic',
+});
+
+new ssm.StringParameter(ingressStack, 'MqttNlbDnsParam', {
+  parameterName: '/controlai/infra/MQTT_NLB_DNS',
+  stringValue: ingressStack.mqttNlb.loadBalancerDnsName,
+  description: 'DNS name of the MQTT NLB (set MQTT_NLB_DNS env var to this value)',
+});
+
+new ssm.StringParameter(ingressStack, 'MqttListenerArnParam', {
+  parameterName: '/controlai/infra/MQTT_NLB_LISTENER_1883_ARN',
+  stringValue: ingressStack.mqttListenerArn,
+  description: 'ARN of the NLB TCP listener on port 1883 (plain MQTT)',
+});
+
+new ssm.StringParameter(ingressStack, 'MqttsListenerArnParam', {
+  parameterName: '/controlai/infra/MQTT_NLB_LISTENER_8883_ARN',
+  stringValue: ingressStack.mqttsListenerArn,
+  description: 'ARN of the NLB TCP listener on port 8883 (MQTT over TLS)',
+});
+
 app.synth();
