@@ -20,6 +20,7 @@ import { projectDashboardRouter } from './routers/projectDashboard';
 import { systemDefaultsRouter } from './routers/systemDefaults';
 import { incomingDeviceRouter } from './routers/incomingDevice';
 import { deviceTypeRouter } from './routers/deviceType';
+import { provisioningRouter } from './routers/provisioning';
 
 export const appRouter = router({
   org: orgRouter,
@@ -45,6 +46,7 @@ export const appRouter = router({
   systemDefaults: systemDefaultsRouter,
   incomingDevice: incomingDeviceRouter,
   deviceType: deviceTypeRouter,
+  provisioning: provisioningRouter,
 });
 
 export type AppRouter = typeof appRouter;
