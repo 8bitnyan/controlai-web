@@ -298,6 +298,21 @@ interface GenericFormProps {
   disabled?: boolean;
 }
 
+/** Infer a primitive field type from a JSON-Schema-like descriptor. */
+function inferFieldType(
+  fieldSchema: unknown,
+): 'boolean' | 'number' | 'string' {
+  if (!fieldSchema || typeof fieldSchema !== 'object') return 'string';
+  const s = fieldSchema as Record<string, unknown>;
+  if (s.type === 'boolean') return 'boolean';
+  if (s.type === 'number' || s.type === 'integer') return 'number';
+  // Zod-style: check _def.typeName
+  const def = s._def as Record<string, unknown> | undefined;
+  if (def?.typeName === 'ZodBoolean') return 'boolean';
+  if (def?.typeName === 'ZodNumber') return 'number';
+  return 'string';
+}
+
 function GenericConfigForm({ schema, values, onChange, disabled }: GenericFormProps) {
   const shape = (schema as { shape?: Record<string, unknown> })?.shape ?? {};
   const keys = Object.keys(shape);
@@ -306,20 +321,39 @@ function GenericConfigForm({ schema, values, onChange, disabled }: GenericFormPr
   }
   return (
     <div className="space-y-3">
-      {keys.map((k) => (
-        <div key={k} className="space-y-1.5">
-          <Label htmlFor={`generic-${k}`} className="text-xs">
-            {k}
-          </Label>
-          <Input
-            id={`generic-${k}`}
-            value={String(values[k] ?? '')}
-            onChange={(e) => onChange({ ...values, [k]: e.target.value })}
-            className="h-8 text-xs"
-            disabled={disabled}
-          />
-        </div>
-      ))}
+      {keys.map((k) => {
+        const fieldType = inferFieldType(shape[k]);
+        return (
+          <div key={k} className="space-y-1.5">
+            <Label htmlFor={`generic-${k}`} className="text-xs">
+              {k}
+              <span className="ml-1 text-[10px] text-muted-foreground">({fieldType})</span>
+            </Label>
+            {fieldType === 'boolean' ? (
+              <Switch
+                id={`generic-${k}`}
+                checked={Boolean(values[k])}
+                onCheckedChange={(v) => onChange({ ...values, [k]: v })}
+                disabled={disabled}
+              />
+            ) : (
+              <Input
+                id={`generic-${k}`}
+                type={fieldType === 'number' ? 'number' : 'text'}
+                value={String(values[k] ?? '')}
+                onChange={(e) =>
+                  onChange({
+                    ...values,
+                    [k]: fieldType === 'number' ? Number(e.target.value) : e.target.value,
+                  })
+                }
+                className="h-8 text-xs"
+                disabled={disabled}
+              />
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -420,6 +454,10 @@ export function BrokerProvisioningPanel({
   const utils = trpc.useUtils();
 
   // ── Module catalog ──────────────────────────────────────────────────────────
+  // Fetches the provisioning module registry (new layer). Only mqtt/* modules
+  // are shown so that device/ingest/storage modules don't appear in the broker
+  // node's selector. The list is driven by the server — new modules appear here
+  // without any node code changes.
   const { data: allModules = [] } = trpc.provisioning.modules.list.useQuery(
     { orgId },
     { enabled: open },
@@ -427,6 +465,11 @@ export function BrokerProvisioningPanel({
   const mqttModules = allModules.filter((m) => m.category === 'mqtt');
 
   // ── Bound broker ───────────────────────────────────────────────────────────
+  // Uses the NEW provisioning layer (provisioning.broker.list), NOT the legacy
+  // trpc.broker.list query. The legacy query feeds the apply/daemon "Provisioned"
+  // badge visible on the canvas node; this query drives the provisioning panel
+  // status, lifecycle controls, and progress readout. Both can coexist during
+  // the strangler migration — they are independent data sources.
   const {
     data: brokers = [],
     refetch: refetchBrokers,
@@ -820,9 +863,18 @@ export function BrokerProvisioningPanel({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>브로커를 제거하시겠습니까?</AlertDialogTitle>
-            <AlertDialogDescription>
-              이 작업은 되돌릴 수 없습니다. 프로비저닝된 브로커와 관련된 모든 AWS 리소스(ECS
-              서비스, NLB 타겟 그룹, TLS 시크릿)가 영구적으로 삭제됩니다.
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                {boundBroker?.endpointHost && (
+                  <div className="rounded border bg-muted/30 px-3 py-2 font-mono text-xs text-foreground">
+                    {boundBroker.endpointHost}
+                  </div>
+                )}
+                <p>
+                  이 작업은 되돌릴 수 없습니다. 프로비저닝된 브로커와 관련된 모든 AWS 리소스(ECS
+                  서비스, NLB 타겟 그룹, TLS 시크릿)가 영구적으로 삭제됩니다.
+                </p>
+              </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
