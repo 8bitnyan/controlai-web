@@ -15,6 +15,12 @@ export interface ProvisionRef {
  * Callers persist these into their module-specific DB record.
  */
 export interface ProvisionResult {
+  /**
+   * The database record ID of the persisted provisioning record (e.g. ProvisionedBroker.id).
+   * Callers MUST capture and store this ID — it is the stable reference for all subsequent
+   * lifecycle operations (start/stop/status/healthCheck/update/deprovision).
+   */
+  recordId?: string;
   /** ECS service name (or equivalent cloud resource identifier) */
   ecsServiceName?: string;
   /** ECS task ARN (or equivalent) */

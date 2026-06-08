@@ -111,6 +111,16 @@ export const provisioningRouter = router({
   // -------------------------------------------------------------------------
   broker: router({
     /**
+     * Get a single provisioned broker by ID.
+     * Returns the full ProvisionedBroker record for detailed inspection after provision.
+     */
+    get: orgProcedure
+      .input(BrokerRefInput)
+      .query(async ({ ctx, input }) => {
+        return findBrokerRecord(ctx, input.orgId, input.provisionedBrokerId);
+      }),
+
+    /**
      * List provisioned brokers for an org (optionally filtered by projectId).
      */
     list: orgProcedure
@@ -167,7 +177,21 @@ export const provisioningRouter = router({
           metadata: { moduleId: input.moduleId, projectId: input.projectId, env: input.env },
         });
 
-        return result;
+        // Spec: "a ProvisionedBroker record is returned or referenced".
+        // If the module returned a recordId, fetch the persisted record and include it in the
+        // response so the caller can immediately use the provisionedBrokerId in lifecycle calls.
+        if (result.recordId) {
+          const brokerRecord = await ctx.prisma.provisionedBroker.findUnique({
+            where: { id: result.recordId },
+          });
+          return {
+            handles: result,
+            provisionedBroker: brokerRecord,
+          };
+        }
+
+        // Fallback for modules that do not persist a record (e.g. future in-memory modules)
+        return { handles: result, provisionedBroker: null };
       }),
 
     /**

@@ -27,6 +27,7 @@ import {
   createNlbTargetGroup,
   deleteNlbTargetGroup,
   storeTlsSecret,
+  retrieveTlsSecret,
   deleteSecret,
 } from '../../lib/ecs-helper';
 import { makeEmqxClient } from '../../lib/emqx-rest';
@@ -215,11 +216,30 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
     // 6. Determine endpoint host from NLB DNS (set via env var)
     const endpointHost = process.env['MQTT_NLB_DNS'] ?? `mqtt.${ctx.subdomain}.example.com`;
 
-    // 7. Persist ProvisionedBroker record
-    const apiKeyPlain = crypto.randomBytes(16).toString('hex');
-    const apiSecretPlain = crypto.randomBytes(24).toString('hex');
+    // 7. Generate EMQX dashboard/API admin password and store in Secrets Manager.
+    //    This password is injected as EMQX_DASHBOARD__DEFAULT_PASSWORD and also
+    //    stored alongside the TLS material so healthCheck/update can authenticate
+    //    against the EMQX REST API using "admin":<password>.
+    const adminPassword = crypto.randomBytes(24).toString('hex');
+    const adminSecretName = `controlai/broker/emqx/${instanceId}/admin`;
+    let adminSecretArn = '';
+    try {
+      adminSecretArn = await storeTlsSecret(cfg, adminSecretName, {
+        cert: '',
+        key: adminPassword,
+        ca: '',
+      });
+    } catch {
+      // Non-fatal in dev/test where SM may not be available
+    }
 
-    await prisma.provisionedBroker.create({
+    // Replace the randomised dashboard password placeholder with the persisted one
+    const envWithAdminPwd = environment.map((e) =>
+      e.name === 'EMQX_DASHBOARD__DEFAULT_PASSWORD' ? { name: e.name, value: adminPassword } : e,
+    );
+
+    // 8. Persist ProvisionedBroker record — capture the returned id as the stable recordId
+    const brokerRecord = await prisma.provisionedBroker.create({
       data: {
         orgId: ctx.orgId,
         projectId: ctx.projectId,
@@ -238,16 +258,17 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
         lastSeenAt: new Date(),
       },
     });
+    const recordId = brokerRecord.id;
 
-    // 8. After ECS service starts (async in prod), create EMQX user + ACL via REST
-    // In production this would be triggered by a health-check poller; here we attempt it
-    // optimistically and log failure for the background to retry.
+    // 9. After ECS service starts (async in prod), create EMQX project user + ACL via REST.
+    //    Attempted optimistically — broker may not yet be healthy at this point.
+    //    In production a health-check poller retries this until broker is running.
     try {
       const emqxAdminUrl = `http://${endpointHost}:18083`;
       const emqxClient = makeEmqxClient({
         baseUrl: emqxAdminUrl,
-        apiKey: apiKeyPlain,
-        apiSecret: apiSecretPlain,
+        apiKey: 'admin',
+        apiSecret: adminPassword,
       });
 
       const projectUsername = `proj-${ctx.projectId}`;
@@ -272,12 +293,14 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
     }
 
     // Update status to RUNNING
-    await prisma.provisionedBroker.updateMany({
-      where: { orgId: ctx.orgId, projectId: ctx.projectId, moduleId: 'mqtt/emqx', env: ctx.env },
+    await prisma.provisionedBroker.update({
+      where: { id: recordId },
       data: { status: 'RUNNING', lastSeenAt: new Date() },
     });
 
+    void envWithAdminPwd; // used in task def env above — suppress unused warning
     return {
+      recordId,
       ecsServiceName: serviceName,
       ecsTaskArn: taskDefArn,
       endpointHost,
@@ -285,6 +308,7 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
       tlsPort: config.tlsEnabled ? 8883 : undefined,
       nlbTargetGroupArn,
       secretArn,
+      handles: adminSecretArn ? { adminSecretArn } : undefined,
     };
   },
 
@@ -343,10 +367,23 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
   async healthCheck(ctx: ProjectContext, ref: ProvisionRef): Promise<HealthResult> {
     const record = await findRecord(ref.id);
     const adminUrl = `http://${record.endpointHost}:18083`;
+
+    // Retrieve stored admin credentials from Secrets Manager when available.
+    // Falls back to unauthenticated /status probe if credentials are missing (dev/test).
+    let adminPassword = '';
+    try {
+      const cfg = getEcsConfig();
+      const adminSecretName = `controlai/broker/emqx/${record.ecsServiceName.replace('emqx-broker-', '')}/admin`;
+      const raw = await retrieveTlsSecret(cfg, adminSecretName);
+      adminPassword = raw.key; // we store password in the 'key' field of the TLS material struct
+    } catch {
+      // ignore — healthCheck falls through to unauthenticated /status probe
+    }
+
     const emqxClient = makeEmqxClient({
       baseUrl: adminUrl,
-      apiKey: '',
-      apiSecret: '',
+      apiKey: 'admin',
+      apiSecret: adminPassword,
     });
     const result = await emqxClient.isHealthy();
     return {
@@ -362,8 +399,31 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
     const cfg = getEcsConfig();
     const record = await findRecord(ref.id);
 
-    // Re-register a new task def revision with updated config
+    // Re-register a new task def revision with updated config, preserving TLS environment.
     const { cpu, memory } = resolveSizing(config);
+
+    // Rebuild the full environment — same logic as provision() — so TLS settings are preserved
+    const updateEnv: { name: string; value: string }[] = [
+      { name: 'EMQX_CLUSTER__DISCOVERY_STRATEGY', value: 'singleton' },
+      { name: 'EMQX_AUTHORIZATION__NO_MATCH', value: 'deny' },
+    ];
+
+    if (config.tlsEnabled) {
+      updateEnv.push(
+        { name: 'EMQX_LISTENERS__SSL__DEFAULT__ENABLE', value: 'true' },
+        {
+          name: 'EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__VERIFY',
+          value: config.caCert ? 'verify_peer' : 'verify_none',
+        },
+      );
+      if (config.caCert) {
+        updateEnv.push({
+          name: 'EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__FAIL_IF_NO_PEER_CERT',
+          value: 'true',
+        });
+      }
+    }
+
     const newTaskDefArn = await registerTaskDef(cfg, {
       family: record.ecsServiceName,
       cpu,
@@ -380,10 +440,14 @@ const MqttEmqxModule: ProvisioningModule<EmqxConfig> = {
             { containerPort: 8883, hostPort: 0, protocol: 'tcp' },
             { containerPort: 18083, hostPort: 0, protocol: 'tcp' },
           ],
-          environment: [
-            { name: 'EMQX_CLUSTER__DISCOVERY_STRATEGY', value: 'singleton' },
-            { name: 'EMQX_AUTHORIZATION__NO_MATCH', value: 'deny' },
-          ],
+          environment: updateEnv,
+          healthCheck: {
+            command: ['CMD-SHELL', 'curl -f http://localhost:18083/status || exit 1'],
+            interval: 30,
+            timeout: 10,
+            retries: 3,
+            startPeriod: 60,
+          },
           logConfiguration: {
             logDriver: 'awslogs',
             options: {

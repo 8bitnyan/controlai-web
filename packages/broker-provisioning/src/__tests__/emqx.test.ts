@@ -16,7 +16,8 @@ import { z } from 'zod';
 vi.mock('@controlai-web/db', () => ({
   prisma: {
     provisionedBroker: {
-      create: vi.fn().mockResolvedValue({}),
+      // Return a record with an id so provision() can capture recordId
+      create: vi.fn().mockResolvedValue({ id: 'broker-rec-001', orgId: 'org-1', projectId: 'proj-1', moduleId: 'mqtt/emqx', env: 'dev', status: 'PROVISIONING' }),
       findUnique: vi.fn(),
       update: vi.fn().mockResolvedValue({}),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
@@ -36,6 +37,7 @@ vi.mock('../lib/ecs-helper', async (importOriginal) => {
     createNlbTargetGroup: vi.fn().mockResolvedValue('arn:aws:elasticloadbalancing:us-east-1:123:targetgroup/tg/abc'),
     deleteNlbTargetGroup: vi.fn().mockResolvedValue(undefined),
     storeTlsSecret: vi.fn().mockResolvedValue('arn:aws:secretsmanager:us-east-1:123:secret:emqx-tls'),
+    retrieveTlsSecret: vi.fn().mockResolvedValue({ cert: '', key: 'admin-password-mock', ca: '' }),
     deleteSecret: vi.fn().mockResolvedValue(undefined),
     generateInstanceId: vi.fn().mockReturnValue('emqx-test-abc12345'),
   };
@@ -150,6 +152,12 @@ describe('mqtt/emqx provision()', () => {
     expect(result.primaryPort).toBe(1883);
     expect(result.ecsServiceName).toBeTruthy();
     expect(typeof result.endpointHost).toBe('string');
+  });
+
+  it('returns recordId so callers can reference the persisted ProvisionedBroker', async () => {
+    const result = await MqttEmqxModule.provision(mockCtx, EmqxConfigSchema.parse({ tlsEnabled: false }));
+    // recordId must be the ProvisionedBroker.id returned from create()
+    expect(result.recordId).toBe('broker-rec-001');
   });
 
   it('returns tlsPort when TLS is enabled', async () => {

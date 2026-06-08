@@ -24,6 +24,7 @@ vi.mock('@controlai-web/provisioning-kernel', () => {
       parse: vi.fn().mockReturnValue({ imageTag: '5.10', tlsEnabled: true }),
     },
     provision: vi.fn().mockResolvedValue({
+      recordId: 'broker-rec-001',
       ecsServiceName: 'emqx-svc',
       ecsTaskArn: 'arn:aws:ecs:us-east-1:123:task-definition/emqx:1',
       endpointHost: 'mqtt.example.com',
@@ -91,6 +92,7 @@ function makePrisma() {
     },
     provisionedBroker: {
       findMany: vi.fn().mockResolvedValue([BASE_BROKER_RECORD]),
+      // findUnique returns the full record; used by provision (recordId lookup), get, start, stop, etc.
       findUnique: vi.fn().mockResolvedValue(BASE_BROKER_RECORD),
     },
     auditLog: {
@@ -180,7 +182,35 @@ describe('provisioning.broker.provision', () => {
       config: {},
     });
     expect(getModule).toHaveBeenCalledWith('mqtt/emqx');
-    expect(result).toMatchObject({ primaryPort: 1883, endpointHost: 'mqtt.example.com' });
+    // Spec: "a ProvisionedBroker record is returned or referenced"
+    // The endpoint wraps the result: { handles: ProvisionResult, provisionedBroker: record }
+    expect(result).toMatchObject({
+      handles: expect.objectContaining({ primaryPort: 1883, endpointHost: 'mqtt.example.com', recordId: BROKER_ID }),
+      provisionedBroker: expect.objectContaining({ id: BROKER_ID, orgId: ORG_ID }),
+    });
+  });
+
+  it('returns the ProvisionedBroker record so callers can use the ID for lifecycle operations', async () => {
+    const prisma = makePrisma();
+    const caller = makeCallerAs(prisma);
+    const result = await caller.provisioning.broker.provision({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      moduleId: 'mqtt/emqx',
+      env: 'prod',
+      subdomain: 'acme-prod',
+      config: {},
+    });
+    // Caller captures provisionedBroker.id and uses it for subsequent start/stop/deprovision
+    const provisionedBrokerId = result.provisionedBroker?.id;
+    expect(provisionedBrokerId).toBe(BROKER_ID);
+    // Verify the ID can be passed directly to start — round-trip usable
+    const startResult = await caller.provisioning.broker.start({
+      orgId: ORG_ID,
+      projectId: PROJECT_ID,
+      provisionedBrokerId: provisionedBrokerId!,
+    });
+    expect(startResult).toEqual({ success: true });
   });
 
   it('rejects with BAD_REQUEST when configSchema validation fails', async () => {

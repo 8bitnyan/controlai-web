@@ -15,6 +15,7 @@ import {
   DeleteServiceCommand,
   DescribeServicesCommand,
   DescribeTasksCommand,
+  ListTasksCommand,
   DeregisterTaskDefinitionCommand,
   type ContainerDefinition,
   type KeyValuePair,
@@ -108,6 +109,16 @@ export async function registerTaskDef(
   input: RegisterTaskDefInput,
 ): Promise<string> {
   const ecs = getEcsClient(cfg.region);
+  // Merge task-level secrets into each container definition so they are available as env vars.
+  // ECS secrets (valueFrom) inject the Secrets Manager value as an environment variable at
+  // container startup; callers can then reference $EMQX_LISTENER_SSL_DEFAULT_SSL_OPTIONS__CERTFILE etc.
+  const containerDefs = input.secrets && input.secrets.length > 0
+    ? input.containerDefinitions.map((cd) => ({
+        ...cd,
+        secrets: [...(cd.secrets ?? []), ...input.secrets!],
+      }))
+    : input.containerDefinitions;
+
   const resp = await ecs.send(
     new RegisterTaskDefinitionCommand({
       family: input.family,
@@ -117,7 +128,7 @@ export async function registerTaskDef(
       memory: input.memory,
       taskRoleArn: cfg.taskRoleArn,
       executionRoleArn: cfg.executionRoleArn,
-      containerDefinitions: input.containerDefinitions,
+      containerDefinitions: containerDefs,
     }),
   );
   const arn = resp.taskDefinition?.taskDefinitionArn;
@@ -202,15 +213,24 @@ export async function describeEcsService(
   const svc = resp.services?.[0];
   if (!svc || svc.status === 'INACTIVE') return null;
 
-  // Get first running task ARN if available
+  // Fetch the first running task ARN for this service (if any)
   let taskArn: string | undefined;
   try {
-    const tasksResp = await ecs.send(
-      new DescribeTasksCommand({ cluster: cfg.cluster, tasks: [] }),
+    // List tasks that are RUNNING in this service
+    const listResp = await ecs.send(
+      new ListTasksCommand({
+        cluster: cfg.cluster,
+        serviceName,
+        desiredStatus: 'RUNNING',
+      }),
     );
-    taskArn = tasksResp.tasks?.[0]?.taskArn;
+    const taskArns = listResp.taskArns ?? [];
+    if (taskArns.length > 0) {
+      // Describe to get the full task ARN (ListTasks already returns ARNs)
+      taskArn = taskArns[0];
+    }
   } catch {
-    // ignore
+    // Non-fatal — service status is still useful without task ARN
   }
 
   return {
